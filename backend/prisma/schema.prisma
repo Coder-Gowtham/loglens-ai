@@ -27,6 +27,8 @@ model Project {
 
   user User @relation(fields: [userId], references: [id])
   logs Log[]
+
+  @@index([userId, createdAt])
 }
 
 model Log {
@@ -44,6 +46,11 @@ model Log {
 
   project      Project       @relation(fields: [projectId], references: [id])
   analysis     LogAnalysis?
+
+  // Dashboard list: filter by project, newest first
+  @@index([projectId, createdAt(sort: Desc)])
+  // Case-insensitive "contains" search on message (needs the pg_trgm extension)
+  @@index([message(ops: raw("gin_trgm_ops"))], type: Gin)
 }
 
 model LogAnalysis {
@@ -58,5 +65,7 @@ model LogAnalysis {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt @default(now())
 
-  log Log @relation(fields: [logId], references: [id])
+  log Log @relation(fields: [logId], references: [id], onDelete: Cascade)
+
+  @@index([severity])
 }

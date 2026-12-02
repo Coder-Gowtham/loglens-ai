@@ -1,8 +1,7 @@
 import prisma from "../../config/db.js";
 import { redis } from "../../config/redis.js";
-import { clearLogsCache } from "../../utils/clearLogsCache.js";
+import { clearLogsCache, getLogsCacheVersion } from "../../utils/clearLogsCache.js";
 import { ApiError } from "../../utils/ApiError.js";
-import { addLogAnalysisJob } from "../queue/logAnalysis.queue.js";
 import { getProjectById } from "../projects/projects.service.js";
 
 function userLogsWhere(userId: string, extra: Record<string, unknown> = {}) {
@@ -12,9 +11,9 @@ function userLogsWhere(userId: string, extra: Record<string, unknown> = {}) {
   };
 }
 
-async function safeClearLogsCache() {
+export async function safeClearLogsCache(userId: string) {
   try {
-    await clearLogsCache();
+    await clearLogsCache(userId);
   } catch (error) {
     console.error("Failed to clear logs cache:", error);
   }
@@ -23,6 +22,7 @@ async function safeClearLogsCache() {
 async function runLogAnalysis(logId: string) {
   if (process.env.USE_QUEUE === "true") {
     try {
+      const { addLogAnalysisJob } = await import("../queue/logAnalysis.queue.js");
       await addLogAnalysisJob(logId);
     } catch (error) {
       console.error("Failed to enqueue log analysis job:", error);
@@ -68,7 +68,7 @@ export async function createLog(
   });
 
   await runLogAnalysis(log.id);
-  await safeClearLogsCache();
+  await safeClearLogsCache(userId);
 
   return log;
 }
@@ -99,22 +99,28 @@ export async function getLogs(
   }
 
   if (severity && severity !== "all") {
+    // Severities are stored lower-case (normalised by the AI response schema),
+    // so an exact match can use the LogAnalysis.severity index.
     where.analysis = {
       is: {
-        severity: {
-          equals: severity,
-          mode: "insensitive",
-        },
+        severity: severity.toLowerCase(),
       },
     };
   }
 
-  const cacheKey = `logs:user:${userId}:page:${safePage}:limit:${safeLimit}:search:${search}:severity:${severity}:project:${
+  let cacheVersion = "0";
+  try {
+    cacheVersion = await getLogsCacheVersion(userId);
+  } catch (error) {
+    console.error("Redis cache version read failed:", error);
+  }
+
+  const cacheKey = `logs:user:${userId}:v${cacheVersion}:page:${safePage}:limit:${safeLimit}:search:${search}:severity:${severity}:project:${
     projectId || "all"
   }`;
 
   try {
-    const cachedLogs = await redis.get(cacheKey);
+    const cachedLogs = redis ? await redis.get(cacheKey) : null;
 
     if (cachedLogs) {
       return JSON.parse(cachedLogs);
@@ -145,7 +151,7 @@ export async function getLogs(
   };
 
   try {
-    await redis.set(cacheKey, JSON.stringify(result), "EX", 60);
+    if (redis) await redis.set(cacheKey, JSON.stringify(result), "EX", 60);
   } catch (error) {
     console.error("Redis cache write failed:", error);
   }
@@ -156,7 +162,10 @@ export async function getLogs(
 export async function getLogById(id: string) {
   return prisma.log.findUnique({
     where: { id },
-    include: { analysis: true },
+    include: {
+      analysis: true,
+      project: { select: { userId: true } },
+    },
   });
 }
 
@@ -192,7 +201,7 @@ export async function updateLog(
     include: { analysis: true },
   });
 
-  await safeClearLogsCache();
+  await safeClearLogsCache(userId);
 
   return log;
 }
@@ -208,7 +217,7 @@ export async function deleteLog(id: string, userId: string) {
     where: { id },
   });
 
-  await safeClearLogsCache();
+  await safeClearLogsCache(userId);
 
   return log;
 }
@@ -229,7 +238,7 @@ export async function reanalyzeLog(id: string, userId: string) {
   });
 
   await runLogAnalysis(id);
-  await safeClearLogsCache();
+  await safeClearLogsCache(userId);
 }
 
 export async function markLogProcessing(id: string) {

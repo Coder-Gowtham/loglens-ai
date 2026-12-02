@@ -2,7 +2,6 @@ import { Job, Worker } from "bullmq";
 import * as logService from "../logs/logs.service.js";
 import { analyzeLogMessage } from "../ai/ai.service.js";
 import { createRedisConnection } from "../../utils/redisConnection.js";
-import { clearLogsCache } from "../../utils/clearLogsCache.js";
 
 type LogAnalysisJobData = {
   logId: string;
@@ -13,14 +12,6 @@ type LogAnalysisResult = {
   logId: string;
   processedAt: string;
 };
-
-async function safeClearLogsCache() {
-  try {
-    await clearLogsCache();
-  } catch (error) {
-    console.error("[Worker] Failed to clear logs cache:", error);
-  }
-}
 
 export async function processLogAnalysisById(
   logId: string
@@ -38,6 +29,8 @@ export async function processLogAnalysisById(
     throw new Error(`Log not found: ${logId}`);
   }
 
+  const ownerId = log.project.userId;
+
   try {
     await logService.markLogProcessing(logId);
 
@@ -54,7 +47,7 @@ export async function processLogAnalysisById(
     });
 
     await logService.markLogCompleted(logId);
-    await safeClearLogsCache();
+    await logService.safeClearLogsCache(ownerId);
 
     console.log(`[Worker] Completed log analysis for ${logId}`);
 
@@ -70,7 +63,7 @@ export async function processLogAnalysisById(
         : "Unknown AI analysis error";
 
     await logService.markLogFailed(logId, message);
-    await safeClearLogsCache();
+    await logService.safeClearLogsCache(ownerId);
 
     console.error(`[Worker] Failed log analysis for ${logId}:`, message);
 
@@ -119,8 +112,16 @@ if (shouldStartWorker) {
     const logId = job?.data?.logId;
 
     if (logId) {
-      await logService.markLogFailed(logId, err.message);
-      await safeClearLogsCache();
+      try {
+        const log = await logService.getLogById(logId);
+
+        if (log) {
+          await logService.markLogFailed(logId, err.message);
+          await logService.safeClearLogsCache(log.project.userId);
+        }
+      } catch (error) {
+        console.error("[Worker] Failed to record job failure:", error);
+      }
     }
   });
 
