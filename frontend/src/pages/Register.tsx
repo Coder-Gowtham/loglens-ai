@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ApiRequestError } from "../services/api";
+import { AuthLayout } from "../components/AuthLayout";
 
 export function Register() {
   const { register, token } = useAuth();
@@ -26,7 +27,7 @@ export function Register() {
       navigate("/dashboard");
     } catch (err) {
       setError(
-        err instanceof ApiRequestError ? err.message : "Registration failed"
+        err instanceof ApiRequestError ? err.message : "Couldn't create the account. Check your connection and try again."
       );
     } finally {
       setSubmitting(false);
@@ -34,53 +35,61 @@ export function Register() {
   }
 
   return (
-    <main className="auth-page">
-      <form className="auth-card" onSubmit={handleSubmit}>
-        <p className="eyebrow">LogLens AI</p>
-        <h1>Create account</h1>
-        <p className="auth-subtitle">Start analyzing logs with AI insights.</p>
+    <AuthLayout>
+      <form className="auth-form" onSubmit={handleSubmit}>
+        <h1>Create an account</h1>
+        <p className="auth-subtitle">Free to try. You'll set up your first project next.</p>
 
-        {error && <p className="form-error">{error}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
 
-        <label>
-          Name
+        <div className="field">
+          <label htmlFor="register-name" className="field-label">Name</label>
           <input
+            id="register-name"
             type="text"
+            autoComplete="name"
             value={name}
+            minLength={2}
             onChange={(e) => setName(e.target.value)}
             required
           />
-        </label>
+        </div>
 
-        <label>
-          Email
+        <div className="field">
+          <label htmlFor="register-email" className="field-label">Email</label>
           <input
+            id="register-email"
             type="email"
+            autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
           />
-        </label>
+        </div>
 
-        <label>
-          Password
+        <div className="field">
+          <label htmlFor="register-password" className="field-label">Password</label>
           <input
+            id="register-password"
             type="password"
+            autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             minLength={8}
+            aria-describedby="register-password-hint"
             required
           />
-        </label>
+          <p id="register-password-hint" className="field-hint">At least 8 characters.</p>
+        </div>
 
-        <button type="submit" disabled={submitting}>
-          {submitting ? "Creating account..." : "Create account"}
+        <button type="submit" className="button button-primary button-block" disabled={submitting}>
+          {submitting ? "Creating your account…" : "Create account"}
         </button>
 
-        <p className="auth-footer">
-          Already registered? <Link to="/login">Sign in</Link>
+        <p className="auth-switch">
+          Already have an account? <Link to="/login">Sign in</Link>
         </p>
       </form>
-    </main>
+    </AuthLayout>
   );
 }

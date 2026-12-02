@@ -158,7 +158,7 @@ loglens-ai/
         ├── api/                # typed endpoint helpers (logs, projects)
         ├── context/AuthContext.tsx
         ├── pages/              # Login, Register, Dashboard
-        ├── components/         # LogCard, LogCreateForm, LogFilters, StatusBadge, ProtectedRoute
+        ├── components/         # AppBar, TriageBar, LogRow, LogComposer, ConnectApp, Dialog, ToastProvider, AuthLayout…
         └── hooks/useDebounce.ts
 ```
 
@@ -429,7 +429,8 @@ Emails are trimmed and lower-cased. Passwords are hashed with bcrypt (cost 12).
 | Method | Path | Auth | Body / query | Response |
 |--------|------|------|--------------|----------|
 | POST | `/logs` | JWT | `{projectId, message, level?, source?, metadata?}` | `201 {data: log}` · 404 if the project isn't yours |
-| GET | `/logs` | JWT | `?page=1&limit=5&search=&severity=all&projectId=` | `200 {data: log[], pagination:{page, limit, total, totalPages}}` |
+| GET | `/logs` | JWT | `?page=1&limit=5&search=&severity=all&status=all&projectId=` | `200 {data: log[], pagination:{page, limit, total, totalPages}}` (`limit` is capped at 100) |
+| GET | `/logs/stats` | JWT | `?projectId=` | `200 {data:{total, status:{pending, processing, completed, failed, skipped}, severity:{low, medium, high}}}` (missing keys mean 0; cached 60 s per user) |
 | GET | `/logs/:id` | JWT | — | `200 {data: log}` (with `analysis`) · 404 |
 | PATCH | `/logs/:id` | JWT | at least one of `{level, message, source, metadata}` | `200 {data: log}` |
 | DELETE | `/logs/:id` | JWT | — | `200 {message}` (its analysis is deleted too) |
@@ -438,6 +439,7 @@ Emails are trimmed and lower-cased. Passwords are hashed with bcrypt (cost 12).
 - `level`: `info` | `warning` | `error` (default `info`; info logs are stored as `skipped` unless `AI_SKIP_INFO_LOGS=false`)
 - `search`: case-insensitive substring match on `message`
 - `severity`: `all` | `low` | `medium` | `high` — filters on the **AI** severity, so logs without an analysis are excluded
+- `status`: `all` | `pending` | `processing` | `completed` | `failed` | `skipped` (unknown values are treated as `all`)
 - Results are sorted by `createdAt` descending and include `analysis`
 
 > Updating a log with `PATCH` does **not** trigger a new analysis. Call `/reanalyze` for that.
@@ -482,11 +484,26 @@ data: {"logId":"9020f629-…","status":"completed","at":"2026-12-02T11:05:51.204
 
 ### Dashboard behaviour ([Dashboard.tsx](../frontend/src/pages/Dashboard.tsx))
 
-- Loads projects, selects the first one, then loads its logs (page size 5).
-- The search box is debounced (`useDebounce`). Changing search, severity or project resets to page 1.
-- **Live updates** ([services/logEvents.ts](../frontend/src/services/logEvents.ts)): subscribes to `GET /events` once and refreshes the current page when the user's logs change. A **Live** / **Offline** badge next to the "Logs" heading shows the connection. Only while offline and with logs still in progress does it fall back to polling every **10 seconds**.
-- `LogCreateForm` creates projects (a pop-up from the project dropdown) and submits logs with a **Level** (Error, Warning, or Info, which isn't analysed automatically).
-- `LogCard` shows the status badge, AI severity (or the level if there's no analysis yet), and the analysis details. Reused analyses show a note. A `skipped` log offers **Analyze**, and an analysed one offers **Re-analyze**.
+- Loads projects and selects the last-used one (remembered in `localStorage` as `loglens:project`), else the newest. A user with no projects sees an onboarding screen that creates the first one.
+- **`AppBar`**: project switcher, **New project** (dialog), **Connect an app** (dialog with the API key, project ID and a copyable `curl` example), and **Sign out**.
+- **`TriageBar`**: tabs with counts from `GET /logs/stats` (All logs, High, Medium, Low, Not analyzed, and Failed when non-zero), which map to the `severity` / `status` filters, plus a debounced search and the live-connection status. Changing tab, search or project resets to page 1.
+- **`LogRow`**: one row per log in a single list, with a severity-coloured edge. The header is a real `<button aria-expanded>` (keyboard accessible) showing severity, the first two lines of the message in monospace, then source, level, relative time and a status chip when not completed. Expanded: full message (copy), AI summary, category, confidence, "reused" note, likely cause and suggested fix (copy), **Analyze now / again**, and **Delete log** with an inline confirmation.
+- **`LogComposer`**: level (segmented control), message (monospace, Ctrl + Enter submits), source. A sticky side panel at ≥ 961 px, a bottom sheet below that.
+- **Live updates** ([services/logEvents.ts](../frontend/src/services/logEvents.ts)): subscribes to `GET /events` once and refreshes the current page and counts when the user's logs change. Only while disconnected and with logs still in progress does it fall back to polling every **10 seconds**.
+- Feedback uses toasts (`ToastProvider`, `aria-live="polite"`); dialogs use the native `<dialog>` element (focus trap, Escape, focus return).
+- Page size is 10. Responses that arrive after the view has changed (another tab, search or page) are discarded.
+
+### Visual design
+
+| Token | Value | Use |
+|-------|-------|-----|
+| Teal `#0b6e75` | actions, focus ring, links | the only non-severity accent |
+| High `#b42318` / Medium `#995a06` / Low `#2e6b4c` | severity text, row edges, tab underline | colour always means severity |
+| Paper `#edf0f3`, surface `#ffffff`, ink `#15202b` | page, panels, text | |
+| Schibsted Grotesk (variable) | interface text | bundled via `@fontsource-variable`, no external font requests |
+| JetBrains Mono (variable) | log messages and code only | |
+
+Layouts: two columns (list + composer) above 960 px; single column with a bottom-sheet composer below; tabs become a 3-column grid and rows stack below 720 px. Focus is always visible, and `prefers-reduced-motion` disables animation.
 
 The API base URL comes from `VITE_API_URL` at **build time** (default `http://localhost:5000`).
 

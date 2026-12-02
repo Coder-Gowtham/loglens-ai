@@ -2,6 +2,9 @@ import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ApiRequestError } from "../services/api";
+import { AuthLayout } from "../components/AuthLayout";
+
+const DEMO_EMAIL = "gowtham@test.com";
 
 export function Login() {
   const { login, token } = useAuth();
@@ -25,62 +28,70 @@ export function Login() {
       navigate("/dashboard");
     } catch (err) {
       setError(
-        err instanceof ApiRequestError ? err.message : "Login failed"
+        err instanceof ApiRequestError ? err.message : "Couldn't sign in. Check your connection and try again."
       );
     } finally {
       setSubmitting(false);
     }
   }
 
+  function fillDemoAccount() {
+    setEmail(DEMO_EMAIL);
+    setPassword(DEMO_EMAIL);
+    setError("");
+  }
+
   return (
-    <main className="auth-page">
-      <form className="auth-card" onSubmit={handleSubmit}>
-        <p className="eyebrow">LogLens AI</p>
+    <AuthLayout>
+      <form className="auth-form" onSubmit={handleSubmit}>
         <h1>Sign in</h1>
-        <p className="auth-subtitle">Access your log intelligence dashboard.</p>
+        <p className="auth-subtitle">Welcome back. Your projects and logs are waiting.</p>
 
-        {error && <p className="form-error">{error}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
 
-        <label>
-          Email
+        <div className="field">
+          <label htmlFor="login-email" className="field-label">Email</label>
           <input
+            id="login-email"
             type="email"
+            autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
           />
-        </label>
+        </div>
 
-        <label>
-          Password
+        <div className="field">
+          <label htmlFor="login-password" className="field-label">Password</label>
           <input
+            id="login-password"
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
           />
-        </label>
-
-        <button type="submit" disabled={submitting}>
-          {submitting ? "Signing in..." : "Sign in"}
-        </button>
-        <p className="auth-footer">
-          No account? <Link to="/register">Create one</Link>
-        </p>
-
-        <div className="login-hint-card">
-          <p className="login-hint-title">How to use the app</p>
-          <ul>
-            <li>Use the demo recruiter account: <strong>gowtham@test.com</strong></li>
-            <li>Password is the same as the email: <strong>gowtham@test.com</strong></li>
-            <li>You may also use any dummy email/password combination.</li>
-            <li>After login, create a project and submit a few logs.</li>
-            <li>Keep log volume small — AI analysis uses credits.</li>
-          </ul>
         </div>
 
+        <button type="submit" className="button button-primary button-block" disabled={submitting}>
+          {submitting ? "Signing in…" : "Sign in"}
+        </button>
 
+        <p className="auth-switch">
+          New to LogLens? <Link to="/register">Create an account</Link>
+        </p>
+
+        <aside className="demo-note">
+          <p>
+            <strong>Just looking around?</strong> Use the demo account ({DEMO_EMAIL}, with the email as
+            the password), or register with any email.
+          </p>
+          <button type="button" className="button button-quiet button-small" onClick={fillDemoAccount}>
+            Fill in demo account
+          </button>
+          <p className="demo-fineprint">Each analysis uses AI credits, so please keep it to a few logs.</p>
+        </aside>
       </form>
-    </main>
+    </AuthLayout>
   );
 }

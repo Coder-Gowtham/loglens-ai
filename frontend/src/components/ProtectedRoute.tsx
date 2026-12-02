@@ -5,7 +5,7 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { token, loading } = useAuth();
 
   if (loading) {
-    return <main className="auth-page">Loading...</main>;
+    return <main className="loading-screen">Loading…</main>;
   }
 
   if (!token) {

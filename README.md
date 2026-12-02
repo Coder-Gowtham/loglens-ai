@@ -30,7 +30,8 @@
 - **Live updates.** Results appear the moment analysis finishes, pushed to the browser with Server-Sent Events over Redis pub/sub. There's no polling.
 - **Lower AI cost.** Repeats of an error you've already seen reuse the earlier analysis instantly; logs are fingerprinted with IDs, numbers and timestamps removed. Info logs are only analysed on request, and huge stack traces are trimmed before they're sent.
 - **Background processing.** A BullMQ queue on Redis and a worker that analyses several logs in parallel, with a rate limiter to stay within OpenAI limits. Jobs retry 3 times with exponential backoff, and a log moves through `pending` → `processing` → `completed` / `failed`.
-- **Dashboard.** Search, severity filter, pagination, a live connection indicator and one-click (re-)analysis. It works on desktop and mobile.
+- **Triage-first dashboard.** Severity tabs with live counts, search, and log rows you can scan at a glance (severity, source, level, time). Expand a row for the full message, the AI's likely cause and suggested fix (one click to copy), re-analysis and delete. Works with the keyboard and on mobile.
+- **Connect an app in a minute.** The project's API key and a ready-to-run `curl` request are one click away in the app bar.
 - **Projects and API keys.** Organise logs by project. Each project has an API key, so other services can send logs with `POST /ingest/logs` without signing in.
 - **Multi-tenant and secure.** JWT authentication, bcrypt password hashing, per-user data isolation, Zod validation, Helmet headers, CORS allow-list and rate limiting.
 - **Fast.** Redis-cached log lists with per-user cache invalidation, PostgreSQL indexes (including a trigram index for search), and slim multi-stage Docker images.
@@ -40,13 +41,14 @@
 
 ## Screenshots
 
-| Sign in | AI analysis (reused for a repeated error) and an info log waiting for "Analyze" |
-|---------|----------------------|
-| ![Sign-in page](docs/screenshots/login.png) | ![Expanded AI analysis](docs/screenshots/log-analysis.png) |
+| An expanded log: full message, likely cause and suggested fix |
+|----------------------|
+| ![Expanded AI analysis](docs/screenshots/log-analysis.png) |
 
-| Mobile |
-|--------|
-| <img src="docs/screenshots/mobile.png" alt="Mobile dashboard" width="300"> |
+| Sign in | Mobile |
+|---------|--------|
+| ![Sign-in page](docs/screenshots/login.png) | <img src="docs/screenshots/mobile.png" alt="Mobile dashboard" width="300"> |
+
 
 ---
 
@@ -190,10 +192,11 @@ All environment variables are explained in [docs/SETUP.md](docs/SETUP.md#3-envir
 ## Using LogLens
 
 1. **Register** an account and sign in.
-2. Open the **Project** dropdown, choose **Create project** and give it a name.
-3. Paste a log into **Message**, choose a **Level** (error and warning logs are analysed automatically; info logs only when you click **Analyze**), optionally add a **Source** like `order-service`, and click **Submit log**.
-4. Watch the status change from **pending** to **completed** live, then expand the log to read the AI analysis.
-5. Use **search**, the **severity filter** and **Re-analyze** to explore.
+2. Name your first project (for example `checkout-api`). Add more later with **New project** in the top bar.
+3. In **Add a log**, choose a **Level** (error and warning logs are analyzed automatically; info logs only when you click **Analyze now**), paste a log into **Message**, optionally add a **Source** like `order-service`, and click **Add log** (or press Ctrl + Enter).
+4. The log appears at the top of the list and its analysis arrives live, with no refresh. Click the row to read the likely cause and suggested fix.
+5. Use the severity tabs (**High**, **Medium**, **Low**, **Not analyzed**) and search to triage. Expanded rows have **Analyze again** and **Delete log**.
+6. To send logs from code, click **Connect an app** for the project's API key and an example request.
 
 **Sending logs from your own services**
 
@@ -217,7 +220,8 @@ curl -X POST http://localhost:5000/ingest/logs \
 | GET | `/auth/me` | JWT | Current user |
 | GET / POST | `/projects` | JWT | List / create projects |
 | GET | `/projects/:id` | JWT | Project details (including API key) |
-| GET / POST | `/logs` | JWT | List (`page`, `limit`, `search`, `severity`, `projectId`) / create logs |
+| GET / POST | `/logs` | JWT | List (`page`, `limit`, `search`, `severity`, `status`, `projectId`) / create logs |
+| GET | `/logs/stats` | JWT | Counts per severity and status (`projectId`) |
 | GET / PATCH / DELETE | `/logs/:id` | JWT | Read / update / delete a log |
 | POST | `/logs/:id/reanalyze` | JWT | Run the AI analysis again (or analyse a skipped info log) |
 | GET | `/events` | JWT | Live log status updates (Server-Sent Events) |

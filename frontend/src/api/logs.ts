@@ -23,6 +23,7 @@ export type Log = {
   status: string;
   errorMessage?: string | null;
   createdAt: string;
+  processedAt?: string | null;
   analysis?: LogAnalysis | null;
 };
 
@@ -40,25 +41,47 @@ type LogResponse = {
   data: Log;
 };
 
-export async function getLogs(
-  page: number,
-  limit: number,
-  search: string,
-  severity: string,
-  projectId?: string
-) {
-  const params = new URLSearchParams({
-    page: String(page),
-    limit: String(limit),
-    search,
-    severity,
+export type LogFilter = "all" | "high" | "medium" | "low" | "skipped" | "failed";
+
+export type LogStats = {
+  total: number;
+  status: Partial<Record<string, number>>;
+  severity: Partial<Record<string, number>>;
+};
+
+export async function getLogs(params: {
+  page: number;
+  limit: number;
+  search: string;
+  filter: LogFilter;
+  projectId?: string;
+}) {
+  const query = new URLSearchParams({
+    page: String(params.page),
+    limit: String(params.limit),
+    search: params.search,
   });
 
-  if (projectId) {
-    params.set("projectId", projectId);
+  if (params.filter === "skipped" || params.filter === "failed") {
+    query.set("status", params.filter);
+  } else if (params.filter !== "all") {
+    query.set("severity", params.filter);
   }
 
-  return apiRequest<LogsResponse>(`/logs?${params.toString()}`);
+  if (params.projectId) {
+    query.set("projectId", params.projectId);
+  }
+
+  return apiRequest<LogsResponse>(`/logs?${query.toString()}`);
+}
+
+export async function getLogStats(projectId?: string) {
+  const query = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+  return apiRequest<{ data: LogStats }>(`/logs/stats${query}`);
+}
+
+export async function deleteLog(logId: string) {
+  return apiRequest<{ message: string }>(`/logs/${logId}`, { method: "DELETE" });
 }
 
 export async function createLog(payload: {

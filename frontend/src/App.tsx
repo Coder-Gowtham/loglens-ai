@@ -9,7 +9,7 @@ function App() {
   const { token, loading } = useAuth();
 
   if (loading) {
-    return <main className="auth-page">Loading...</main>;
+    return <main className="loading-screen">Loading…</main>;
   }
 
   return (

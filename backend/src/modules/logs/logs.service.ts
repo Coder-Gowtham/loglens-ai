@@ -7,6 +7,9 @@ import { fingerprintLog } from "../../utils/logFingerprint.js";
 import { publishLogEvent, type LogEventStatus } from "../events/logEvents.js";
 import { getProjectById } from "../projects/projects.service.js";
 
+export const LOG_STATUSES = ["pending", "processing", "completed", "failed", "skipped"] as const;
+export type LogStatus = (typeof LOG_STATUSES)[number];
+
 function userLogsWhere(userId: string, extra: Record<string, unknown> = {}) {
   return {
     project: { userId },
@@ -108,7 +111,8 @@ export async function getLogs(
   limit = 5,
   search = "",
   severity = "all",
-  projectId?: string
+  projectId?: string,
+  status = "all"
 ) {
   const safePage = Number(page) || 1;
   const safeLimit = Number(limit) || 5;
@@ -125,6 +129,10 @@ export async function getLogs(
       contains: search.trim(),
       mode: "insensitive",
     };
+  }
+
+  if (status !== "all") {
+    where.status = status;
   }
 
   if (severity && severity !== "all") {
@@ -144,7 +152,7 @@ export async function getLogs(
     console.error("Redis cache version read failed:", error);
   }
 
-  const cacheKey = `logs:user:${userId}:v${cacheVersion}:page:${safePage}:limit:${safeLimit}:search:${search}:severity:${severity}:project:${
+  const cacheKey = `logs:user:${userId}:v${cacheVersion}:page:${safePage}:limit:${safeLimit}:search:${search}:severity:${severity}:status:${status}:project:${
     projectId || "all"
   }`;
 
@@ -183,6 +191,44 @@ export async function getLogs(
     if (redis) await redis.set(cacheKey, JSON.stringify(result), "EX", 60);
   } catch (error) {
     console.error("Redis cache write failed:", error);
+  }
+
+  return result;
+}
+
+export async function getLogStats(userId: string, projectId?: string) {
+  const logWhere = userLogsWhere(userId, projectId ? { projectId } : {});
+
+  let cacheKey: string | null = null;
+  try {
+    const version = await getLogsCacheVersion(userId);
+    cacheKey = `logs:user:${userId}:v${version}:stats:project:${projectId || "all"}`;
+    const cached = redis ? await redis.get(cacheKey) : null;
+    if (cached) return JSON.parse(cached);
+  } catch (error) {
+    console.error("Redis stats cache read failed:", error);
+  }
+
+  const [total, byStatus, bySeverity] = await Promise.all([
+    prisma.log.count({ where: logWhere }),
+    prisma.log.groupBy({ by: ["status"], where: logWhere, _count: { _all: true } }),
+    prisma.logAnalysis.groupBy({
+      by: ["severity"],
+      where: { log: logWhere },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const result = {
+    total,
+    status: Object.fromEntries(byStatus.map((row) => [row.status, row._count._all])),
+    severity: Object.fromEntries(bySeverity.map((row) => [row.severity, row._count._all])),
+  };
+
+  try {
+    if (redis && cacheKey) await redis.set(cacheKey, JSON.stringify(result), "EX", 60);
+  } catch (error) {
+    console.error("Redis stats cache write failed:", error);
   }
 
   return result;

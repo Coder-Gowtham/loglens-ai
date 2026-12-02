@@ -96,7 +96,7 @@ REDIS_PORT=6380
 | `REDIS_PORT` | | `6379` | Redis port (**set to 6380** for local dev) |
 | `USE_QUEUE` | | unset (off) | `true` = enqueue analysis in BullMQ and process it in the worker. Otherwise the API analyses logs itself, in-process |
 | `DISABLE_REDIS` | | unset | `true` = no Redis cache connection; live events stay in-process (the BullMQ queue still needs Redis if `USE_QUEUE=true`) |
-| `AI_SKIP_INFO_LOGS` | | `true` | `info` logs are saved as `skipped` and only analysed when someone clicks **Analyze**. `false` = analyse every log |
+| `AI_SKIP_INFO_LOGS` | | `true` | `info` logs are saved as `skipped` and only analyzed when someone clicks **Analyze now**. `false` = analyse every log |
 | `AI_REUSE_WINDOW_HOURS` | | `168` | Reuse an earlier analysis of the same error (same user, same fingerprint) if it's newer than this. `0` = always call the AI |
 | `WORKER_CONCURRENCY` | | `5` | How many logs the worker analyses in parallel (1–50) |
 | `AI_MAX_JOBS_PER_MINUTE` | | `60` | Upper limit on AI jobs per minute across the worker. Lower it if OpenAI returns 429 rate-limit errors |
@@ -222,12 +222,11 @@ Example: `npx tsx src/test-openai.ts`
 ## 4. Using the app
 
 1. **Register** at `/register` (name, email, password of 8+ characters). You're logged in straight away.
-2. In **Submit a log**, open the project dropdown and choose **Create project**.
-3. Paste a log message (for example a stack trace) and submit.
-4. Pick a **Level**. Error and warning logs are analysed automatically. Info logs are saved as **Not analysed** to save AI cost; open one and click **Analyze** if you need it.
-5. The log appears and moves through **pending** → **processing** → **completed** live, with no page refresh. The green **Live** badge next to "Logs" shows the live connection is up.
-6. Expand a log to see the AI's severity, category, summary, possible cause and suggested fix. If the same error was analysed before, the earlier analysis is reused instantly (the card says so). Click **Re-analyze** for a fresh AI result.
-7. Use search, the severity filter and pagination to explore.
+2. You're asked to **create your first project**. Name it after the service whose logs you'll add. Later, switch projects or add more from the top bar.
+3. In **Add a log** (a side panel on desktop, the **Add a log** button on mobile), pick a **Level**, paste a log or stack trace into **Message** and click **Add log** (or press Ctrl + Enter). Error and warning logs are analyzed automatically. Info logs are saved as **Not analyzed** to save AI cost; open one and click **Analyze now** if you need it.
+4. The log appears at the top of the list and its analysis arrives live, with no page refresh. **Live** next to the search box shows the connection is up, and how many logs are being analyzed.
+5. Click a row (or focus it and press Enter) to see the full message, the AI summary, category and confidence, the likely cause and the suggested fix (with **Copy**). If the same error was analyzed before, the earlier analysis is reused instantly (the row says so). **Analyze again** gets a fresh AI result; **Delete log** removes it after you confirm.
+6. Use the severity tabs (**All logs**, **High**, **Medium**, **Low**, **Not analyzed**, and **Failed** when there are any) and search to triage. Pages hold 10 logs.
 
 ### Sending logs from another application
 

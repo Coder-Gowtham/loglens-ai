@@ -9,12 +9,14 @@ import {
   update,
   remove,
   reanalyze,
+  stats,
 } from "./logs.controller.js";
 
 const router = Router();
 
 router.post("/", authMiddleware, asyncHandler(create));
 router.get("/", authMiddleware, asyncHandler(getAll));
+router.get("/stats", authMiddleware, asyncHandler(stats));
 router.post("/:id/reanalyze", authMiddleware, asyncHandler(reanalyze));
 router.get("/:id", authMiddleware, asyncHandler(getById));
 router.patch("/:id", authMiddleware, asyncHandler(update));

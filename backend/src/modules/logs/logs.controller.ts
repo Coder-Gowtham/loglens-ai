@@ -37,15 +37,27 @@ export async function create(req: AuthRequest, res: Response) {
 
 export async function getAll(req: AuthRequest, res: Response) {
   const userId = requireUserId(req);
-  const page = Number(req.query.page) || 1;
-  const limit = Number(req.query.limit) || 5;
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 5));
   const search = String(req.query.search || "");
   const severity = String(req.query.severity || "all");
+  const statusParam = String(req.query.status || "all");
+  const status = logService.LOG_STATUSES.includes(statusParam as logService.LogStatus)
+    ? statusParam
+    : "all";
   const projectId = typeof req.query.projectId === "string" ? req.query.projectId : undefined;
 
-  const result = await logService.getLogs(userId, page, limit, search, severity, projectId);
+  const result = await logService.getLogs(userId, page, limit, search, severity, projectId, status);
 
   res.json(result);
+}
+
+// Counts per severity and status, for the dashboard's triage tabs
+export async function stats(req: AuthRequest, res: Response) {
+  const userId = requireUserId(req);
+  const projectId = typeof req.query.projectId === "string" ? req.query.projectId : undefined;
+
+  res.json({ data: await logService.getLogStats(userId, projectId) });
 }
 
 export async function getById(req: AuthRequest, res: Response) {

@@ -128,13 +128,13 @@ A required variable is missing from `backend/.env`: `DATABASE_URL`, `JWT_SECRET`
 |-----------|-----|
 | `USE_QUEUE=true` on the API but the worker isn't running | Start it: `npm run worker`, or check `docker compose logs worker` |
 | Worker logs `Queue disabled. Worker not started.` while the API has `USE_QUEUE=true` | Set `USE_QUEUE=true` for the worker as well (in Docker both read `backend/.env`) |
-| Direct mode and the API restarted during analysis | Click **Re-analyze** on the log |
+| Direct mode and the API restarted during analysis | Open the log and click **Analyze again** |
 | Managed Redis "max requests limit exceeded" | Upgrade the Redis plan or set `USE_QUEUE=false` |
 | Many logs submitted at once | The worker caps AI jobs at `AI_MAX_JOBS_PER_MINUTE` (default 60); the rest wait their turn. Raise it if your OpenAI limits allow |
 
 ---
 
-## The dashboard shows "Offline" instead of "Live"
+## The dashboard shows "Reconnecting" instead of "Live"
 
 The live update stream (`GET /events`) isn't connected. The dashboard keeps retrying with backoff (2 s up to 30 s), and meanwhile refreshes every 10 seconds while logs are being analysed, so nothing is lost.
 
@@ -144,9 +144,9 @@ The live update stream (`GET /events`) isn't connected. The dashboard keeps retr
 
 ---
 
-## A log says "Not analysed"
+## A log says "Not analyzed"
 
-It's an `info` log. Those aren't analysed automatically, to save AI cost (`AI_SKIP_INFO_LOGS=true`). Open it and click **Analyze**, send it as `warning`/`error`, or set `AI_SKIP_INFO_LOGS=false` to analyse everything.
+It's an `info` log. Those aren't analysed automatically, to save AI cost (`AI_SKIP_INFO_LOGS=true`). Open it and click **Analyze now**, send it as `warning`/`error`, or set `AI_SKIP_INFO_LOGS=false` to analyse everything.
 
 Clients of `POST /ingest/logs` that don't send a `level` get `info`.
 
@@ -154,7 +154,7 @@ Clients of `POST /ingest/logs` that don't send a `level` get `info`.
 
 ## An analysis says it was "reused"
 
-The same error (same level, source and message once IDs, numbers and timestamps are removed) was analysed for you within the last `AI_REUSE_WINDOW_HOURS`, so the earlier result was copied instead of calling OpenAI. Click **Re-analyze** for a fresh result, or set `AI_REUSE_WINDOW_HOURS=0` to turn reuse off.
+The same error (same level, source and message once IDs, numbers and timestamps are removed) was analysed for you within the last `AI_REUSE_WINDOW_HOURS`, so the earlier result was copied instead of calling OpenAI. Click **Analyze again** for a fresh result, or set `AI_REUSE_WINDOW_HOURS=0` to turn reuse off.
 
 ---
 
@@ -165,7 +165,7 @@ Expand the log card: `errorMessage` holds the reason. Common causes:
 - Invalid or out-of-credit `OPENAI_API_KEY` (401/429 from OpenAI). Test it with `npx tsx src/test-openai.ts` in `backend/`.
 - Network or firewall blocking `api.openai.com`.
 
-Fix the cause, then click **Re-analyze**.
+Fix the cause, then open the log and click **Try again**.
 
 ---
 
