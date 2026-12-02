@@ -59,6 +59,12 @@ export function LogCard({ log, reanalyzing, onReanalyze }: LogCardProps) {
           {analysis ? (
             <div className="analysis-box">
               <h3>AI Analysis</h3>
+              {analysis.reusedFromLogId && (
+                <p className="reused-note">
+                  Reused from an earlier log with the same error, so no new AI call was made.
+                  Click Re-analyze for a fresh analysis.
+                </p>
+              )}
               <p>
                 <strong>Summary:</strong> {analysis.summary}
               </p>
@@ -79,16 +85,18 @@ export function LogCard({ log, reanalyzing, onReanalyze }: LogCardProps) {
             <p className="empty-analysis">
               {log.status === "processing" || log.status === "pending"
                 ? "AI analysis in progress..."
-                : "No AI analysis yet."}
+                : log.status === "skipped"
+                  ? "Info logs aren't analysed automatically, to save AI cost. Click Analyze to run it now."
+                  : "No AI analysis yet."}
             </p>
           )}
 
           <button
             className="reanalyze-button"
-            disabled={reanalyzing || log.status === "processing"}
+            disabled={reanalyzing || log.status === "processing" || log.status === "pending"}
             onClick={() => onReanalyze(log.id)}
           >
-            {reanalyzing ? "Re-analyzing..." : "Re-analyze"}
+            {reanalyzing ? "Analyzing..." : analysis ? "Re-analyze" : "Analyze"}
           </button>
         </>
       )}

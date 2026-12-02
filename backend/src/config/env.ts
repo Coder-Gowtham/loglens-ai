@@ -18,6 +18,14 @@ const envSchema = z.object({
   REDIS_URL: z.string().optional(),
   REDIS_HOST: z.string().default("127.0.0.1"),
   REDIS_PORT: z.coerce.number().default(6379),
+  // AI analysis tuning
+  AI_SKIP_INFO_LOGS: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((value) => value === "true"),
+  AI_REUSE_WINDOW_HOURS: z.coerce.number().min(0).default(168),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+  AI_MAX_JOBS_PER_MINUTE: z.coerce.number().int().min(1).default(60),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -41,4 +49,8 @@ export const env = {
   redisUrl: parsed.data.REDIS_URL,
   redisHost: parsed.data.REDIS_HOST,
   redisPort: parsed.data.REDIS_PORT,
+  aiSkipInfoLogs: parsed.data.AI_SKIP_INFO_LOGS,
+  aiReuseWindowHours: parsed.data.AI_REUSE_WINDOW_HOURS,
+  workerConcurrency: parsed.data.WORKER_CONCURRENCY,
+  aiMaxJobsPerMinute: parsed.data.AI_MAX_JOBS_PER_MINUTE,
 };

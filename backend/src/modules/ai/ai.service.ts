@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { openai } from "../../config/openai.js";
-import { buildLogAnalysisPrompt } from "./ai.prompts.js";
+import { buildLogAnalysisPrompt, type LogPromptInput } from "./ai.prompts.js";
 import { LogAnalysisResult } from "./ai.types.js";
 
 const logAnalysisSchema = z.object({
@@ -67,11 +67,14 @@ function parseAiJson(text: string) {
 }
 
 export async function analyzeLogMessage(
-  logMessage: string
+  input: string | LogPromptInput
 ): Promise<LogAnalysisResult> {
+  const promptInput: LogPromptInput =
+    typeof input === "string" ? { message: input, level: "error" } : input;
+
   const response = await openai.responses.create({
     model: "gpt-4.1-mini",
-    input: buildLogAnalysisPrompt(logMessage),
+    input: buildLogAnalysisPrompt(promptInput),
     text: {
       format: {
         type: "json_schema",

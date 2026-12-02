@@ -8,14 +8,18 @@ export type LogAnalysis = {
   suggestedFix?: string;
   category?: string;
   confidenceScore?: number;
+  reusedFromLogId?: string | null;
   createdAt?: string;
 };
+
+export type LogLevel = "info" | "warning" | "error";
 
 export type Log = {
   id: string;
   level: string;
   message: string;
   source?: string;
+  // pending | processing | completed | failed | skipped
   status: string;
   errorMessage?: string | null;
   createdAt: string;
@@ -59,7 +63,7 @@ export async function getLogs(
 
 export async function createLog(payload: {
   projectId: string;
-  level?: string;
+  level?: LogLevel;
   message: string;
   source?: string;
 }) {

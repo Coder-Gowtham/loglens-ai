@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { getLogs, reanalyzeLog, type Log } from "../api/logs";
 import { createProject, getProjects, type Project } from "../api/projects";
@@ -8,10 +8,17 @@ import { LogCard } from "../components/LogCard";
 import { LogCreateForm } from "../components/LogCreateForm";
 import { LogFilters } from "../components/LogFilters";
 import { ApiRequestError } from "../services/api";
+import { subscribeToLogEvents } from "../services/logEvents";
 
 const LIMIT = 5;
-const POLL_INTERVAL_MS = 3000;
-const MAX_POLL_ATTEMPTS = 20;
+// Live updates arrive over Server-Sent Events. Polling is only a fallback for
+// when the event stream is disconnected and some logs are still being analysed.
+const FALLBACK_POLL_MS = 10000;
+// Several events often arrive together (pending → processing → completed);
+// refresh once for the whole burst.
+const REFRESH_DEBOUNCE_MS = 250;
+const REANALYZE_TIMEOUT_MS = 60000;
+const FINISHED_STATUSES = new Set(["completed", "failed", "skipped", "deleted"]);
 
 export function Dashboard() {
   const { user, logout } = useAuth();
@@ -28,6 +35,8 @@ export function Dashboard() {
   const [totalPages, setTotalPages] = useState(1);
   const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [reanalyzeRequestPending, setReanalyzeRequestPending] = useState(false);
 
   const debouncedSearch = useDebounce(search, 400);
 
@@ -49,9 +58,47 @@ export function Dashboard() {
     setTotalPages(result.pagination.totalPages || 1);
   }, [page, debouncedSearch, severityFilter, selectedProjectId]);
 
+  // Lets the long-lived event subscription always call the latest loadLogs
+  const loadLogsRef = useRef(loadLogs);
+  useEffect(() => {
+    loadLogsRef.current = loadLogs;
+  }, [loadLogs]);
+
+  const reanalyzingIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    reanalyzingIdRef.current = reanalyzingId;
+  }, [reanalyzingId]);
+
   useEffect(() => {
     setPage(1);
   }, [debouncedSearch, severityFilter, selectedProjectId]);
+
+  // Live updates: refresh the current page whenever one of the user's logs changes
+  useEffect(() => {
+    let refreshTimer: number | undefined;
+
+    const unsubscribe = subscribeToLogEvents({
+      onEvent: (event) => {
+        if (
+          event.logId === reanalyzingIdRef.current &&
+          FINISHED_STATUSES.has(event.status)
+        ) {
+          setReanalyzingId(null);
+        }
+
+        window.clearTimeout(refreshTimer);
+        refreshTimer = window.setTimeout(() => {
+          loadLogsRef.current().catch(() => undefined);
+        }, REFRESH_DEBOUNCE_MS);
+      },
+      onConnectionChange: setLiveConnected,
+    });
+
+    return () => {
+      window.clearTimeout(refreshTimer);
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     async function fetchData() {
@@ -90,7 +137,10 @@ export function Dashboard() {
     fetchData();
   }, [loadLogs, loadProjects, logout, navigate, page, debouncedSearch, severityFilter, selectedProjectId]);
 
+  // Fallback only: poll slowly while the live stream is down and work is in progress
   useEffect(() => {
+    if (liveConnected) return;
+
     const hasPending = logs.some(
       (log) => log.status === "pending" || log.status === "processing"
     );
@@ -99,48 +149,42 @@ export function Dashboard() {
 
     const intervalId = window.setInterval(() => {
       loadLogs().catch(() => undefined);
-    }, POLL_INTERVAL_MS);
+    }, FALLBACK_POLL_MS);
 
     return () => window.clearInterval(intervalId);
-  }, [logs, loadLogs]);
+  }, [liveConnected, logs, loadLogs]);
+
+  // Safety net: never show "Analyzing..." forever if an update is missed
+  useEffect(() => {
+    if (!reanalyzingId) return;
+
+    const timeout = window.setTimeout(() => setReanalyzingId(null), REANALYZE_TIMEOUT_MS);
+    return () => window.clearTimeout(timeout);
+  }, [reanalyzingId]);
+
+  // A log counts as "being re-analysed" until its status shows it has finished
+  // (from a live event or from fallback polling).
+  const reanalyzingTarget = logs.find((log) => log.id === reanalyzingId);
+  const activeReanalyzingId =
+    reanalyzingId &&
+    (reanalyzeRequestPending ||
+      !reanalyzingTarget ||
+      !FINISHED_STATUSES.has(reanalyzingTarget.status))
+      ? reanalyzingId
+      : null;
 
   async function handleReanalyze(logId: string) {
     setReanalyzingId(logId);
+    setReanalyzeRequestPending(true);
 
     try {
       await reanalyzeLog(logId);
       await loadLogs();
-
-      let attempts = 0;
-      const intervalId = window.setInterval(async () => {
-        attempts += 1;
-
-        try {
-          const result = await getLogs(
-            page,
-            LIMIT,
-            debouncedSearch,
-            severityFilter,
-            selectedProjectId
-          );
-          setLogs(result.data);
-
-          const target = result.data.find((log) => log.id === logId);
-          const done =
-            target?.status === "completed" || target?.status === "failed";
-
-          if (done || attempts >= MAX_POLL_ATTEMPTS) {
-            window.clearInterval(intervalId);
-            setReanalyzingId(null);
-          }
-        } catch {
-          window.clearInterval(intervalId);
-          setReanalyzingId(null);
-        }
-      }, POLL_INTERVAL_MS);
     } catch {
       setError("Failed to re-analyze log");
       setReanalyzingId(null);
+    } finally {
+      setReanalyzeRequestPending(false);
     }
   }
 
@@ -223,7 +267,19 @@ export function Dashboard() {
 
         <div className="section-header">
           <div>
-            <h2>Logs</h2>
+            <h2>
+              Logs{" "}
+              <span
+                className={`live-indicator ${liveConnected ? "live-on" : "live-off"}`}
+                title={
+                  liveConnected
+                    ? "Live: updates appear as soon as analysis finishes"
+                    : "Reconnecting to live updates…"
+                }
+              >
+                {liveConnected ? "Live" : "Offline"}
+              </span>
+            </h2>
             <p>Search, filter, and re-analyze log intelligence.</p>
           </div>
           <button
@@ -241,7 +297,9 @@ export function Dashboard() {
             <ul>
               <li>Create a project first using the dropdown.</li>
               <li>Then submit a log with the message and optional source.</li>
-              <li>Logs will be queued for AI analysis automatically.</li>
+              <li>Warning and error logs are analysed by AI automatically; results appear live.</li>
+              <li>Info logs aren't analysed automatically. Open one and click Analyze if you need it.</li>
+              <li>Repeats of an error you've already analysed reuse that analysis, at no AI cost.</li>
               <li>Only create a small number of logs — AI processing consumes credits.</li>
             </ul>
           </div>
@@ -267,7 +325,7 @@ export function Dashboard() {
               <LogCard
                 key={log.id}
                 log={log}
-                reanalyzing={reanalyzingId === log.id}
+                reanalyzing={activeReanalyzingId === log.id}
                 onReanalyze={handleReanalyze}
               />
             ))}

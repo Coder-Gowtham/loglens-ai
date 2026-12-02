@@ -1,127 +1,90 @@
 import { Job, Worker } from "bullmq";
-import * as logService from "../logs/logs.service.js";
-import { analyzeLogMessage } from "../ai/ai.service.js";
+import { env } from "../../config/env.js";
 import { createRedisConnection } from "../../utils/redisConnection.js";
+import * as logService from "../logs/logs.service.js";
+import {
+  LOG_ANALYSIS_ATTEMPTS,
+  LOG_ANALYSIS_QUEUE,
+  type LogAnalysisJobData,
+} from "./logAnalysis.queue.js";
+import { processLogAnalysis, type LogAnalysisResult } from "./logAnalysis.processor.js";
 
-type LogAnalysisJobData = {
-  logId: string;
-};
+export { processLogAnalysis };
 
-type LogAnalysisResult = {
-  success: boolean;
-  logId: string;
-  processedAt: string;
-};
-
-export async function processLogAnalysisById(
-  logId: string
-): Promise<LogAnalysisResult> {
-  console.log(`[Worker] Processing log analysis`);
-  console.log(`[Worker] Log ID: ${logId}`);
-
-  if (!logId) {
-    throw new Error("logId is required");
-  }
-
-  const log = await logService.getLogById(logId);
-
-  if (!log) {
-    throw new Error(`Log not found: ${logId}`);
-  }
-
-  const ownerId = log.project.userId;
-
-  try {
-    await logService.markLogProcessing(logId);
-
-    const analysis = await analyzeLogMessage(log.message);
-
-    await logService.saveLogAnalysis({
-      logId,
-      severity: analysis.severity,
-      category: analysis.category,
-      summary: analysis.summary,
-      possibleCause: analysis.possibleCause,
-      suggestedFix: analysis.suggestedFix,
-      confidenceScore: analysis.confidenceScore,
-    });
-
-    await logService.markLogCompleted(logId);
-    await logService.safeClearLogsCache(ownerId);
-
-    console.log(`[Worker] Completed log analysis for ${logId}`);
-
-    return {
-      success: true,
-      logId,
-      processedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    const message =
-      error instanceof Error
-        ? error.message
-        : "Unknown AI analysis error";
-
-    await logService.markLogFailed(logId, message);
-    await logService.safeClearLogsCache(ownerId);
-
-    console.error(`[Worker] Failed log analysis for ${logId}:`, message);
-
-    throw error;
-  }
+function maxAttempts(job: Job) {
+  return job.opts.attempts ?? LOG_ANALYSIS_ATTEMPTS;
 }
 
 async function processLogAnalysisJob(
   job: Job<LogAnalysisJobData>
 ): Promise<LogAnalysisResult> {
-  return processLogAnalysisById(job.data.logId);
+  // attemptsMade counts earlier failed attempts of this job
+  const isFinalAttempt = job.attemptsMade + 1 >= maxAttempts(job);
+
+  return processLogAnalysis(job.data.logId, {
+    force: job.data.force ?? false,
+    isFinalAttempt,
+  });
 }
 
 const shouldStartWorker = process.env.USE_QUEUE === "true";
 
-export let logAnalysisWorker: Worker<LogAnalysisJobData> | null = null;
+export let logAnalysisWorker: Worker<LogAnalysisJobData, LogAnalysisResult> | null = null;
 
 if (shouldStartWorker) {
   const connection = createRedisConnection();
 
-  logAnalysisWorker = new Worker<LogAnalysisJobData>(
-    "log-analysis",
+  logAnalysisWorker = new Worker<LogAnalysisJobData, LogAnalysisResult>(
+    LOG_ANALYSIS_QUEUE,
     processLogAnalysisJob,
     {
       connection,
-      concurrency: 1,
-      lockDuration: 30000,
-      stalledInterval: 60000,
+      // Several logs are analysed in parallel...
+      concurrency: env.workerConcurrency,
+      // ...but never more than this many jobs per minute, to stay within OpenAI rate limits
+      limiter: {
+        max: env.aiMaxJobsPerMinute,
+        duration: 60_000,
+      },
+      // AI calls can take a while; renew the job lock well before it could expire
+      lockDuration: 60_000,
+      stalledInterval: 60_000,
       maxStalledCount: 1,
     }
   );
 
   logAnalysisWorker.on("ready", () => {
-    console.log("[Worker] Log analysis worker is ready");
+    console.log(
+      `[Worker] Log analysis worker is ready (concurrency ${env.workerConcurrency}, max ${env.aiMaxJobsPerMinute} jobs/min)`
+    );
   });
 
   logAnalysisWorker.on("completed", (job, result) => {
-    console.log(`[Worker] Job completed: ${job.id}`);
-    console.log("[Worker] Result:", result);
+    const how = result.reusedFromLogId ? "reused analysis" : "AI analysis";
+    console.log(`[Worker] Job ${job.id} completed (${how}) for log ${result.logId}`);
   });
 
   logAnalysisWorker.on("failed", async (job, err) => {
-    console.error(`[Worker] Job failed: ${job?.id}`);
-    console.error("[Worker] Error:", err.message);
+    if (!job) return;
 
-    const logId = job?.data?.logId;
+    const final = job.attemptsMade >= maxAttempts(job);
+    console.error(
+      `[Worker] Job ${job.id} attempt ${job.attemptsMade}/${maxAttempts(job)} failed: ${err.message}`
+    );
 
-    if (logId) {
-      try {
-        const log = await logService.getLogById(logId);
+    if (!final) return;
 
-        if (log) {
-          await logService.markLogFailed(logId, err.message);
-          await logService.safeClearLogsCache(log.project.userId);
-        }
-      } catch (error) {
-        console.error("[Worker] Failed to record job failure:", error);
+    // The processor normally records the failure itself. This covers errors thrown
+    // before it got that far (e.g. the database was unreachable).
+    try {
+      const log = await logService.getLogById(job.data.logId);
+
+      if (log && log.status !== "failed") {
+        await logService.markLogFailed(log.id, err.message);
+        await logService.notifyLogsChanged(log.project.userId, log.id, "failed");
       }
+    } catch (error) {
+      console.error("[Worker] Failed to record job failure:", error);
     }
   });
 

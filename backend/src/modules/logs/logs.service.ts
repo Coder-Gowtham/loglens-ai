@@ -1,7 +1,10 @@
 import prisma from "../../config/db.js";
+import { env } from "../../config/env.js";
 import { redis } from "../../config/redis.js";
 import { clearLogsCache, getLogsCacheVersion } from "../../utils/clearLogsCache.js";
 import { ApiError } from "../../utils/ApiError.js";
+import { fingerprintLog } from "../../utils/logFingerprint.js";
+import { publishLogEvent, type LogEventStatus } from "../events/logEvents.js";
 import { getProjectById } from "../projects/projects.service.js";
 
 function userLogsWhere(userId: string, extra: Record<string, unknown> = {}) {
@@ -19,11 +22,27 @@ export async function safeClearLogsCache(userId: string) {
   }
 }
 
-async function runLogAnalysis(logId: string) {
+// Call after any change to a user's logs: invalidates their cached pages first,
+// then tells their open dashboards (via Server-Sent Events) to refresh.
+export async function notifyLogsChanged(
+  userId: string,
+  logId: string,
+  status: LogEventStatus
+) {
+  await safeClearLogsCache(userId);
+  await publishLogEvent({ userId, logId, status });
+}
+
+type RunAnalysisOptions = {
+  // Skip reuse of an earlier analysis and always call the AI (used by "Re-analyze")
+  force?: boolean;
+};
+
+async function runLogAnalysis(logId: string, options: RunAnalysisOptions = {}) {
   if (process.env.USE_QUEUE === "true") {
     try {
       const { addLogAnalysisJob } = await import("../queue/logAnalysis.queue.js");
-      await addLogAnalysisJob(logId);
+      await addLogAnalysisJob(logId, options);
     } catch (error) {
       console.error("Failed to enqueue log analysis job:", error);
     }
@@ -31,13 +50,16 @@ async function runLogAnalysis(logId: string) {
     return;
   }
 
-  import("../queue/logAnalysis.worker.js")
-    .then((module) => {
-      return module.processLogAnalysisById(logId);
-    })
+  // Direct mode: analyse inside the API process, without blocking the response
+  import("../queue/logAnalysis.processor.js")
+    .then((module) => module.processLogAnalysis(logId, options))
     .catch((error) => {
       console.error("Direct AI analysis failed:", error);
     });
+}
+
+function shouldSkipAnalysis(level: string) {
+  return env.aiSkipInfoLogs && level === "info";
 }
 
 export async function createLog(
@@ -56,19 +78,26 @@ export async function createLog(
     throw new ApiError(404, "Project not found");
   }
 
+  const level = data.level ?? "info";
+  const skip = shouldSkipAnalysis(level);
+
   const log = await prisma.log.create({
     data: {
       projectId: data.projectId,
-      level: data.level ?? "info",
+      level,
       message: data.message,
       source: data.source,
       metadata: data.metadata as object | undefined,
-      status: "pending",
+      fingerprint: fingerprintLog({ level, source: data.source, message: data.message }),
+      status: skip ? "skipped" : "pending",
     },
   });
 
-  await runLogAnalysis(log.id);
-  await safeClearLogsCache(userId);
+  await notifyLogsChanged(userId, log.id, skip ? "skipped" : "pending");
+
+  if (!skip) {
+    await runLogAnalysis(log.id);
+  }
 
   return log;
 }
@@ -192,16 +221,26 @@ export async function updateLog(
     throw new ApiError(404, "Log not found");
   }
 
+  const fingerprintChanged =
+    data.level !== undefined || data.message !== undefined || data.source !== undefined;
+
   const log = await prisma.log.update({
     where: { id },
     data: {
       ...data,
       metadata: data.metadata as object | undefined,
+      ...(fingerprintChanged && {
+        fingerprint: fingerprintLog({
+          level: data.level ?? existing.level,
+          source: data.source ?? existing.source,
+          message: data.message ?? existing.message,
+        }),
+      }),
     },
     include: { analysis: true },
   });
 
-  await safeClearLogsCache(userId);
+  await notifyLogsChanged(userId, id, "updated");
 
   return log;
 }
@@ -217,11 +256,12 @@ export async function deleteLog(id: string, userId: string) {
     where: { id },
   });
 
-  await safeClearLogsCache(userId);
+  await notifyLogsChanged(userId, id, "deleted");
 
   return log;
 }
 
+// Also used to analyse a "skipped" info log on request.
 export async function reanalyzeLog(id: string, userId: string) {
   const existing = await getLogByIdForUser(id, userId);
 
@@ -237,8 +277,32 @@ export async function reanalyzeLog(id: string, userId: string) {
     },
   });
 
-  await runLogAnalysis(id);
-  await safeClearLogsCache(userId);
+  await notifyLogsChanged(userId, id, "pending");
+  await runLogAnalysis(id, { force: true });
+}
+
+// Most recent analysis of a log with the same fingerprint, from the same user's
+// logs only (an analysis can quote details of the log it was written for).
+export async function findReusableAnalysis(params: {
+  fingerprint: string;
+  userId: string;
+  excludeLogId: string;
+}) {
+  if (env.aiReuseWindowHours <= 0) return null;
+
+  const since = new Date(Date.now() - env.aiReuseWindowHours * 60 * 60 * 1000);
+
+  return prisma.logAnalysis.findFirst({
+    where: {
+      updatedAt: { gte: since },
+      log: {
+        id: { not: params.excludeLogId },
+        fingerprint: params.fingerprint,
+        project: { userId: params.userId },
+      },
+    },
+    orderBy: { updatedAt: "desc" },
+  });
 }
 
 export async function markLogProcessing(id: string) {
@@ -281,19 +345,23 @@ type SaveLogAnalysisInput = {
   possibleCause: string;
   suggestedFix: string;
   confidenceScore: number;
+  reusedFromLogId?: string | null;
 };
 
 export async function saveLogAnalysis(data: SaveLogAnalysisInput) {
+  const fields = {
+    severity: data.severity,
+    category: data.category,
+    summary: data.summary,
+    possibleCause: data.possibleCause,
+    suggestedFix: data.suggestedFix,
+    confidenceScore: data.confidenceScore,
+    reusedFromLogId: data.reusedFromLogId ?? null,
+  };
+
   return prisma.logAnalysis.upsert({
     where: { logId: data.logId },
-    update: {
-      severity: data.severity,
-      category: data.category,
-      summary: data.summary,
-      possibleCause: data.possibleCause,
-      suggestedFix: data.suggestedFix,
-      confidenceScore: data.confidenceScore,
-    },
-    create: data,
+    update: fields,
+    create: { logId: data.logId, ...fields },
   });
 }

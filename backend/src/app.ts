@@ -8,6 +8,7 @@ import authRoutes from "./modules/auth/auth.routes.js";
 import logsRoutes from "./modules/logs/logs.routes.js";
 import projectRoutes from "./modules/projects/projects.routes.js";
 import ingestRoutes from "./modules/ingest/ingest.routes.js";
+import eventsRoutes from "./modules/events/events.routes.js";
 import { errorMiddleware } from "./middlewares/error.middleware.js";
 import { globalRateLimit } from "./middlewares/rateLimit.middleware.js";
 
@@ -34,6 +35,7 @@ app.use("/auth", authRoutes);
 app.use("/logs", logsRoutes);
 app.use("/projects", projectRoutes);
 app.use("/ingest", ingestRoutes);
+app.use("/events", eventsRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({

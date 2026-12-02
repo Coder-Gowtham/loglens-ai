@@ -3,6 +3,7 @@ const statusLabels: Record<string, string> = {
   processing: "Processing",
   completed: "Completed",
   failed: "Failed",
+  skipped: "Not analysed",
 };
 
 export function StatusBadge({ status }: { status: string }) {

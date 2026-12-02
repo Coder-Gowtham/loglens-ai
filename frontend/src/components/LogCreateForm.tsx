@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import type { Project } from "../api/projects";
-import { createLog } from "../api/logs";
+import { createLog, type LogLevel } from "../api/logs";
 import { ApiRequestError } from "../services/api";
 
 type LogCreateFormProps = {
@@ -20,6 +20,7 @@ export function LogCreateForm({
 }: LogCreateFormProps) {
   const [message, setMessage] = useState("");
   const [source, setSource] = useState("");
+  const [level, setLevel] = useState<LogLevel>("error");
   const [projectNameInput, setProjectNameInput] = useState("");
   const [showCreateProjectPopup, setShowCreateProjectPopup] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -72,13 +73,18 @@ export function LogCreateForm({
     try {
       await createLog({
         projectId: selectedProjectId,
+        level,
         message,
         source: source || undefined,
       });
 
       setMessage("");
       setSource("");
-      setSuccessMessage("Log submitted successfully and queued for AI analysis.");
+      setSuccessMessage(
+        level === "info"
+          ? "Log saved. Info logs aren't analysed automatically; open it and click Analyze if needed."
+          : "Log submitted. The AI analysis will appear here as soon as it's ready."
+      );
       window.setTimeout(() => setSuccessMessage(""), 4000);
       onCreated();
     } catch (err) {
@@ -163,6 +169,19 @@ export function LogCreateForm({
                 required
                 rows={5}
               />
+            </label>
+
+            <label>
+              Level
+              <select
+                className="level-select"
+                value={level}
+                onChange={(e) => setLevel(e.target.value as LogLevel)}
+              >
+                <option value="error">Error</option>
+                <option value="warning">Warning</option>
+                <option value="info">Info (not analysed automatically)</option>
+              </select>
             </label>
 
             <label>

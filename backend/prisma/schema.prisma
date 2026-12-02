@@ -38,7 +38,11 @@ model Log {
   message      String
   source       String?
   metadata     Json?
+  // pending | processing | completed | failed | skipped (info logs, analysed only on request)
   status       String        @default("pending")
+  // Hash of level + source + the message with numbers, IDs and timestamps removed.
+  // Logs with the same fingerprint can reuse an earlier analysis.
+  fingerprint  String?
   errorMessage String?
   processedAt  DateTime?
   createdAt    DateTime      @default(now())
@@ -51,6 +55,8 @@ model Log {
   @@index([projectId, createdAt(sort: Desc)])
   // Case-insensitive "contains" search on message (needs the pg_trgm extension)
   @@index([message(ops: raw("gin_trgm_ops"))], type: Gin)
+  // Finding an earlier analysis of the same error
+  @@index([fingerprint])
 }
 
 model LogAnalysis {
@@ -62,6 +68,8 @@ model LogAnalysis {
   possibleCause   String
   suggestedFix    String
   confidenceScore Float
+  // Set when this analysis was copied from an earlier log with the same fingerprint
+  reusedFromLogId String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt @default(now())
 
