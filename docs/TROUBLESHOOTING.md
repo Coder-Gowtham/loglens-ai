@@ -130,6 +130,31 @@ A required variable is missing from `backend/.env`: `DATABASE_URL`, `JWT_SECRET`
 | Worker logs `Queue disabled. Worker not started.` while the API has `USE_QUEUE=true` | Set `USE_QUEUE=true` for the worker as well (in Docker both read `backend/.env`) |
 | Direct mode and the API restarted during analysis | Click **Re-analyze** on the log |
 | Managed Redis "max requests limit exceeded" | Upgrade the Redis plan or set `USE_QUEUE=false` |
+| Many logs submitted at once | The worker caps AI jobs at `AI_MAX_JOBS_PER_MINUTE` (default 60); the rest wait their turn. Raise it if your OpenAI limits allow |
+
+---
+
+## The dashboard shows "Offline" instead of "Live"
+
+The live update stream (`GET /events`) isn't connected. The dashboard keeps retrying with backoff (2 s up to 30 s), and meanwhile refreshes every 10 seconds while logs are being analysed, so nothing is lost.
+
+- Check the API is up: `curl http://localhost:5000/health`
+- Behind a reverse proxy, make sure it doesn't buffer or time out streaming responses. The API already sends `X-Accel-Buffering: no` and a heartbeat every 25 s.
+- More than 5 open dashboard tabs for the same user get `429` on the extra streams. Close some tabs.
+
+---
+
+## A log says "Not analysed"
+
+It's an `info` log. Those aren't analysed automatically, to save AI cost (`AI_SKIP_INFO_LOGS=true`). Open it and click **Analyze**, send it as `warning`/`error`, or set `AI_SKIP_INFO_LOGS=false` to analyse everything.
+
+Clients of `POST /ingest/logs` that don't send a `level` get `info`.
+
+---
+
+## An analysis says it was "reused"
+
+The same error (same level, source and message once IDs, numbers and timestamps are removed) was analysed for you within the last `AI_REUSE_WINDOW_HOURS`, so the earlier result was copied instead of calling OpenAI. Click **Re-analyze** for a fresh result, or set `AI_REUSE_WINDOW_HOURS=0` to turn reuse off.
 
 ---
 

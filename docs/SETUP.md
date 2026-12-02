@@ -73,6 +73,12 @@ REDIS_PORT=6380
 # Optional
 # USE_QUEUE=true      # analyse logs through BullMQ + the worker (see below)
 # DISABLE_REDIS=true  # turn off the Redis cache / health check entirely
+
+# AI analysis tuning (defaults shown)
+# AI_SKIP_INFO_LOGS=true        # info logs are stored as "skipped" and analysed only on request
+# AI_REUSE_WINDOW_HOURS=168     # reuse an earlier analysis of the same error for 7 days (0 = never)
+# WORKER_CONCURRENCY=5          # logs analysed in parallel by the worker
+# AI_MAX_JOBS_PER_MINUTE=60     # worker-wide cap on AI jobs, to respect OpenAI rate limits
 # REDIS_URL=rediss://default:password@host:6379   # managed Redis (takes priority over HOST/PORT)
 ```
 
@@ -89,7 +95,11 @@ REDIS_PORT=6380
 | `REDIS_HOST` | | `127.0.0.1` | Redis host |
 | `REDIS_PORT` | | `6379` | Redis port (**set to 6380** for local dev) |
 | `USE_QUEUE` | | unset (off) | `true` = enqueue analysis in BullMQ and process it in the worker. Otherwise the API analyses logs itself, in-process |
-| `DISABLE_REDIS` | | unset | `true` = no Redis cache connection (the BullMQ queue still needs Redis if `USE_QUEUE=true`) |
+| `DISABLE_REDIS` | | unset | `true` = no Redis cache connection; live events stay in-process (the BullMQ queue still needs Redis if `USE_QUEUE=true`) |
+| `AI_SKIP_INFO_LOGS` | | `true` | `info` logs are saved as `skipped` and only analysed when someone clicks **Analyze**. `false` = analyse every log |
+| `AI_REUSE_WINDOW_HOURS` | | `168` | Reuse an earlier analysis of the same error (same user, same fingerprint) if it's newer than this. `0` = always call the AI |
+| `WORKER_CONCURRENCY` | | `5` | How many logs the worker analyses in parallel (1–50) |
+| `AI_MAX_JOBS_PER_MINUTE` | | `60` | Upper limit on AI jobs per minute across the worker. Lower it if OpenAI returns 429 rate-limit errors |
 
 The API validates these at startup ([backend/src/config/env.ts](../backend/src/config/env.ts)) and exits with a list of problems if a required one is missing.
 
@@ -214,9 +224,10 @@ Example: `npx tsx src/test-openai.ts`
 1. **Register** at `/register` (name, email, password of 8+ characters). You're logged in straight away.
 2. In **Submit a log**, open the project dropdown and choose **Create project**.
 3. Paste a log message (for example a stack trace) and submit.
-4. The log appears with status **pending** → **processing** → **completed**. The dashboard polls every 3 seconds while anything is still in progress.
-5. Expand a log to see the AI's severity, category, summary, possible cause, suggested fix and confidence.
-6. Use search, the severity filter and pagination to explore. Use **Re-analyze** to run the AI again.
+4. Pick a **Level**. Error and warning logs are analysed automatically. Info logs are saved as **Not analysed** to save AI cost; open one and click **Analyze** if you need it.
+5. The log appears and moves through **pending** → **processing** → **completed** live, with no page refresh. The green **Live** badge next to "Logs" shows the live connection is up.
+6. Expand a log to see the AI's severity, category, summary, possible cause and suggested fix. If the same error was analysed before, the earlier analysis is reused instantly (the card says so). Click **Re-analyze** for a fresh AI result.
+7. Use search, the severity filter and pagination to explore.
 
 ### Sending logs from another application
 

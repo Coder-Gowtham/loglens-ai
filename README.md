@@ -27,8 +27,10 @@
 ## Features
 
 - **AI log analysis.** OpenAI (`gpt-4.1-mini`) returns structured JSON (severity `low`/`medium`/`high`, category, summary, possible cause, suggested fix and a confidence score), validated with Zod before it's saved.
-- **Background processing.** A BullMQ queue on Redis and a separate worker process keep the API fast. Jobs retry 3 times with exponential backoff, and a log moves through `pending` → `processing` → `completed` / `failed`.
-- **Dashboard.** Search, severity filter, pagination, live status updates and one-click re-analysis. It works on desktop and mobile.
+- **Live updates.** Results appear the moment analysis finishes, pushed to the browser with Server-Sent Events over Redis pub/sub. There's no polling.
+- **Lower AI cost.** Repeats of an error you've already seen reuse the earlier analysis instantly; logs are fingerprinted with IDs, numbers and timestamps removed. Info logs are only analysed on request, and huge stack traces are trimmed before they're sent.
+- **Background processing.** A BullMQ queue on Redis and a worker that analyses several logs in parallel, with a rate limiter to stay within OpenAI limits. Jobs retry 3 times with exponential backoff, and a log moves through `pending` → `processing` → `completed` / `failed`.
+- **Dashboard.** Search, severity filter, pagination, a live connection indicator and one-click (re-)analysis. It works on desktop and mobile.
 - **Projects and API keys.** Organise logs by project. Each project has an API key, so other services can send logs with `POST /ingest/logs` without signing in.
 - **Multi-tenant and secure.** JWT authentication, bcrypt password hashing, per-user data isolation, Zod validation, Helmet headers, CORS allow-list and rate limiting.
 - **Fast.** Redis-cached log lists with per-user cache invalidation, PostgreSQL indexes (including a trigram index for search), and slim multi-stage Docker images.
@@ -38,7 +40,7 @@
 
 ## Screenshots
 
-| Sign in | AI analysis of a log |
+| Sign in | AI analysis (reused for a repeated error) and an info log waiting for "Analyze" |
 |---------|----------------------|
 | ![Sign-in page](docs/screenshots/login.png) | ![Expanded AI analysis](docs/screenshots/log-analysis.png) |
 
@@ -59,12 +61,15 @@ flowchart LR
   RD --> W[BullMQ worker]
   W -->|structured JSON| OAI[OpenAI]
   W --> PG
+  W -->|status events| RD
+  API ==>|live updates SSE| UI
 ```
 
 1. A log arrives from the dashboard or from `POST /ingest/logs`, and is stored with status `pending`.
 2. The API adds an `analyze-log` job to the queue and responds straight away.
 3. The worker sends the log message to OpenAI with a strict JSON schema, validates the reply and saves the analysis.
-4. The dashboard refreshes while logs are pending, and shows the result as soon as it's `completed`.
+4. If the same error was analysed recently, the worker reuses that analysis instead of calling OpenAI.
+5. Every status change is published on Redis pub/sub, and the API pushes it to the browser over Server-Sent Events, so the dashboard updates instantly.
 
 ---
 
@@ -186,8 +191,8 @@ All environment variables are explained in [docs/SETUP.md](docs/SETUP.md#3-envir
 
 1. **Register** an account and sign in.
 2. Open the **Project** dropdown, choose **Create project** and give it a name.
-3. Paste a log into **Message** (optionally add a **Source**, like `order-service`) and click **Submit log**.
-4. Watch the status go from **pending** to **completed**, then expand the log to read the AI analysis.
+3. Paste a log into **Message**, choose a **Level** (error and warning logs are analysed automatically; info logs only when you click **Analyze**), optionally add a **Source** like `order-service`, and click **Submit log**.
+4. Watch the status change from **pending** to **completed** live, then expand the log to read the AI analysis.
 5. Use **search**, the **severity filter** and **Re-analyze** to explore.
 
 **Sending logs from your own services**
@@ -214,7 +219,8 @@ curl -X POST http://localhost:5000/ingest/logs \
 | GET | `/projects/:id` | JWT | Project details (including API key) |
 | GET / POST | `/logs` | JWT | List (`page`, `limit`, `search`, `severity`, `projectId`) / create logs |
 | GET / PATCH / DELETE | `/logs/:id` | JWT | Read / update / delete a log |
-| POST | `/logs/:id/reanalyze` | JWT | Run the AI analysis again |
+| POST | `/logs/:id/reanalyze` | JWT | Run the AI analysis again (or analyse a skipped info log) |
+| GET | `/events` | JWT | Live log status updates (Server-Sent Events) |
 | POST | `/ingest/logs` | `X-API-Key` | Send a log from another service |
 
 Full request and response details: [docs/TECHNICAL.md](docs/TECHNICAL.md#8-api-reference).

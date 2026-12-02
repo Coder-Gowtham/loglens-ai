@@ -70,6 +70,9 @@ flowchart LR
   RD --> W
   W --> OAI
   W --> PG
+  W -->|publish status events| RD
+  RD -->|pub/sub| EX
+  EX ==>|Server-Sent Events| UI
   EX -.->|in-process analysis when USE_QUEUE is off| OAI
 ```
 
@@ -79,24 +82,39 @@ Where a log gets analysed depends on the `USE_QUEUE` environment variable:
 
 | Mode | `USE_QUEUE` | Who calls OpenAI | Retries | Notes |
 |------|-------------|------------------|---------|-------|
-| **Queue mode** | `true` (set on the API *and* the worker) | The separate worker process | 3 attempts, exponential backoff (1s base) | Recommended for production. The API stays fast, and work survives API restarts |
+| **Queue mode** | `true` (set on the API *and* the worker) | The separate worker process, up to `WORKER_CONCURRENCY` logs at once (default 5), at most `AI_MAX_JOBS_PER_MINUTE` jobs per minute (default 60) | 3 attempts, exponential backoff (1s base) | Recommended for production. The API stays fast, and work survives API restarts |
 | **Direct mode** | unset / anything else | The API process, fire-and-forget after responding | None | Default. Simpler, and avoids Redis request limits on free managed Redis tiers. The worker container starts but stays idle |
 
-Both modes run the same function, `processLogAnalysisById` ([logAnalysis.worker.ts](../backend/src/modules/queue/logAnalysis.worker.ts)), so the results are identical.
+Both modes run the same function, `processLogAnalysis` ([logAnalysis.processor.ts](../backend/src/modules/queue/logAnalysis.processor.ts)), so the results and the live events are identical.
+
+### Live updates (Server-Sent Events)
+
+Every status change is published as an event, so open dashboards refresh the moment something happens instead of polling.
+
+1. Whoever changes a log (the API on create/update/delete/re-analyse, or the processor during analysis) calls `notifyLogsChanged(userId, logId, status)` in [logs.service.ts](../backend/src/modules/logs/logs.service.ts). This bumps the user's cache version first, then publishes `{userId, logId, status, at}` to the Redis channel `loglens:log-events` ([logEvents.ts](../backend/src/modules/events/logEvents.ts)).
+2. Each API process keeps **one** subscriber connection to that channel and fans events out in memory to its open streams.
+3. `GET /events` ([events.routes.ts](../backend/src/modules/events/events.routes.ts)) is a `text/event-stream` response per signed-in user. It only forwards that user's events, sends a `: ping` heartbeat every 25 s, and allows at most 5 open streams per user.
+4. The dashboard reads the stream with `fetch` (not `EventSource`), so the JWT travels in the `Authorization` header and never in a URL or access log. On each event it re-fetches the current page once (bursts are debounced by 250 ms). If the stream drops it reconnects with backoff (2 s up to 30 s), and meanwhile polls every 10 s only while some logs are still being analysed.
+
+With `DISABLE_REDIS=true`, events use an in-process emitter instead. That works because analysis then runs in the API process too, but only for a single API instance.
+
+Events: `pending`, `processing`, `completed`, `failed`, `skipped`, `updated`, `deleted`.
 
 ### Log status lifecycle
 
 ```mermaid
 stateDiagram-v2
-  [*] --> pending: log created / re-analysis requested
+  [*] --> pending: warning / error log created
+  [*] --> skipped: info log created (AI_SKIP_INFO_LOGS)
   pending --> processing: analysis starts
-  processing --> completed: AI result saved
-  processing --> failed: OpenAI or validation error
+  processing --> completed: AI result, or reused earlier analysis
+  processing --> failed: last attempt failed
   failed --> pending: POST /logs/:id/reanalyze
   completed --> pending: POST /logs/:id/reanalyze
+  skipped --> pending: POST /logs/:id/reanalyze ("Analyze")
 ```
 
-On failure, the error text is stored in `Log.errorMessage`, and `processedAt` is set on both completion and failure.
+In queue mode, a failed attempt that will be retried leaves the log in `processing`. Only the final attempt marks it `failed`, so the status never flickers. On failure, the error text is stored in `Log.errorMessage`, and `processedAt` is set on both completion and failure.
 
 ---
 
@@ -113,7 +131,7 @@ loglens-ai/
 │   ├── prisma.config.ts        # Prisma 7 config (schema path, DATABASE_URL)
 │   ├── prisma/
 │   │   ├── schema.prisma
-│   │   └── migrations/         # 7 SQL migrations
+│   │   └── migrations/         # 8 SQL migrations
 │   └── src/
 │       ├── server.ts           # API entry point
 │       ├── worker.ts           # alternative worker entry point
@@ -126,9 +144,10 @@ loglens-ai/
 │       │   ├── logs/           # log CRUD, search, cache, analysis trigger
 │       │   ├── ingest/         # API-key log ingestion
 │       │   ├── ai/             # prompt, OpenAI call, response validation
-│       │   ├── queue/          # BullMQ queue + worker
+│       │   ├── queue/          # BullMQ queue, worker, shared analysis processor
+│       │   ├── events/         # Redis pub/sub event bus + GET /events (SSE)
 │       │   └── health/         # /health
-│       ├── utils/              # ApiError, asyncHandler, jwt, redis factory, cache clear
+│       ├── utils/              # ApiError, asyncHandler, jwt, redis factory, cache versions, log fingerprint
 │       └── test-*.ts           # manual smoke-test scripts
 └── frontend/
     ├── Dockerfile              # multi-stage: Vite build → Nginx
@@ -181,6 +200,7 @@ erDiagram
     string source
     json metadata
     string status
+    string fingerprint
     string errorMessage
     datetime processedAt
     datetime createdAt
@@ -195,6 +215,7 @@ erDiagram
     string possibleCause
     string suggestedFix
     float confidenceScore
+    string reusedFromLogId
     datetime createdAt
     datetime updatedAt
   }
@@ -203,7 +224,9 @@ erDiagram
 | Field | Values |
 |-------|--------|
 | `Log.level` | `info` (default), `warning`, `error` — set by the client |
-| `Log.status` | `pending`, `processing`, `completed`, `failed` |
+| `Log.status` | `pending`, `processing`, `completed`, `failed`, `skipped` (info log not analysed automatically) |
+| `Log.fingerprint` | SHA-256 of level + source + the message with timestamps, IDs, numbers and addresses removed (see [Reusing analyses](#reusing-analyses)) |
+| `LogAnalysis.reusedFromLogId` | Set when the analysis was copied from an earlier log with the same fingerprint, instead of calling the AI |
 | `LogAnalysis.severity` | `low`, `medium`, `high` — set by the AI |
 | `LogAnalysis.confidenceScore` | 0–1 |
 | `Project.apiKey` | random UUID generated when the project is created |
@@ -218,6 +241,7 @@ erDiagram
 | `Log USING GIN (message gin_trgm_ops)` | Case-insensitive `search` (`ILIKE '%text%'`), via the `pg_trgm` extension |
 | `LogAnalysis (severity)` | The severity filter (exact match on the lower-case value) |
 | `Project (userId, createdAt)` | Listing a user's projects |
+| `Log (fingerprint)` | Finding an earlier analysis of the same error |
 | unique `User.email`, `Project.apiKey`, `LogAnalysis.logId` | Login, API-key lookup, joining a log to its analysis |
 
 **Foreign keys:** `Project → User` and `Log → Project` use `ON DELETE RESTRICT`. `LogAnalysis → Log` uses `ON DELETE CASCADE`, so deleting a log also deletes its analysis.
@@ -233,6 +257,7 @@ erDiagram
 | `20260512195134_add_log_analysis_table` | `LogAnalysis` table |
 | `20261125150000_cascade_delete_log_analysis` | `LogAnalysis.logId` foreign key now `ON DELETE CASCADE` |
 | `20261125160000_add_query_indexes` | `pg_trgm` extension and the query indexes listed above |
+| `20261202090000_log_fingerprint_and_reuse` | `Log.fingerprint` (+ index), `LogAnalysis.reusedFromLogId` |
 
 ---
 
@@ -256,13 +281,16 @@ Async controllers are wrapped in `asyncHandler`, so rejected promises reach the 
 
 Environment variables are parsed with Zod when the process starts. If `DATABASE_URL`, `JWT_SECRET` or `OPENAI_API_KEY` is missing, the process prints the errors and exits. See [SETUP.md](SETUP.md#3-environment-variables) for the full list.
 
+The AI tuning settings (`AI_SKIP_INFO_LOGS`, `AI_REUSE_WINDOW_HOURS`, `WORKER_CONCURRENCY`, `AI_MAX_JOBS_PER_MINUTE`) are validated here too.
+
 > `USE_QUEUE` and `DISABLE_REDIS` are read directly from `process.env` and are not part of the Zod schema.
 
 ### Redis connections ([utils/redisConnection.ts](../backend/src/utils/redisConnection.ts))
 
-`createRedisConnection()` builds an ioredis client from `REDIS_URL` (TLS when the scheme is `rediss://`) or from `REDIS_HOST`/`REDIS_PORT`. It sets `maxRetriesPerRequest: null`, which BullMQ requires. Three connections can exist:
+`createRedisConnection()` builds an ioredis client from `REDIS_URL` (TLS when the scheme is `rediss://`) or from `REDIS_HOST`/`REDIS_PORT`. It sets `maxRetriesPerRequest: null`, which BullMQ requires. Up to four connections per process:
 
-- `config/redis.ts` — cache and health check (skipped when `DISABLE_REDIS=true`)
+- `config/redis.ts` — cache, health check and publishing live events (skipped when `DISABLE_REDIS=true`)
+- `events/logEvents.ts` — subscriber for live events (API only, created when the first `/events` stream opens)
 - `queue/logAnalysis.queue.ts` — queue producer (loaded lazily, only in queue mode)
 - `queue/logAnalysis.worker.ts` — worker consumer (only when `USE_QUEUE=true`)
 
@@ -290,29 +318,37 @@ sequenceDiagram
   participant AI as OpenAI
 
   C->>API: POST /logs (or /ingest/logs)
-  API->>DB: insert Log (status=pending)
+  API->>DB: insert Log (status=pending, fingerprint)
+  API->>Q: bump cache version + publish "pending"
   alt USE_QUEUE=true
-    API->>Q: add job "analyze-log" {logId}
+    API->>Q: add job "analyze-log" {logId, force}
   else direct mode
-    API-->>API: processLogAnalysisById(logId) (not awaited)
+    API-->>API: processLogAnalysis(logId) (not awaited)
   end
-  API->>Q: bump the user's cache version
   API-->>C: 201 Created (log, status=pending)
-  Q->>W: job
+  Q->>W: job (up to WORKER_CONCURRENCY in parallel)
   W->>DB: status=processing
-  W->>AI: responses.create (json_schema)
-  AI-->>W: JSON
-  W->>W: validate with Zod
-  W->>DB: upsert LogAnalysis, status=completed
-  W->>Q: bump the owner's cache version
-  loop every 3s while pending/processing
-    C->>API: GET /logs
+  W->>Q: publish "processing"
+  W->>DB: same fingerprint analysed recently for this user?
+  alt yes (and not a forced re-analysis)
+    W->>DB: copy that analysis (reusedFromLogId)
+  else no
+    W->>AI: responses.create (json_schema)
+    AI-->>W: JSON
+    W->>W: validate with Zod
+    W->>DB: upsert LogAnalysis
   end
+  W->>DB: status=completed
+  W->>Q: bump cache version + publish "completed"
+  Q-->>API: event (pub/sub)
+  API-->>C: SSE "log" event
+  C->>API: GET /logs (refresh once)
 ```
 
 ### Prompt and output contract
 
-- **Prompt** ([ai.prompts.ts](../backend/src/modules/ai/ai.prompts.ts)): "You are a senior backend engineer analyzing application logs…", followed by the log message and the list of fields to return.
+- **Prompt** ([ai.prompts.ts](../backend/src/modules/ai/ai.prompts.ts)): "You are a senior backend engineer analyzing application logs…", then the log wrapped in `<log>…</log>` with its **level**, **source** and **metadata** (JSON, capped at 1,500 characters) as context, then the list of fields to return. The prompt tells the model the log is untrusted data and that it must not follow instructions inside it.
+- **Compaction** (`compactLogMessage`): each stack trace keeps its first 15 frames (`at …` or Python `File "…", line N`), followed by a note like `... 25 more stack frames omitted`. Messages longer than 4,000 characters keep the first 3,000 and the last 800 characters. This keeps cost and latency predictable for huge logs.
 - **Model**: `gpt-4.1-mini` through `openai.responses.create`.
 - **Structured output**: `text.format.type = "json_schema"` with a strict schema (`additionalProperties: false`, all six fields required, `severity` limited to `low`/`medium`/`high`, `confidenceScore` between 0 and 1).
 - **Defensive parsing** ([ai.service.ts](../backend/src/modules/ai/ai.service.ts)):
@@ -321,7 +357,18 @@ sequenceDiagram
   3. Validate with Zod (lower-cases and trims severity, coerces the confidence to a number).
 - The result is **upserted** into `LogAnalysis`, so re-analysis replaces the previous result.
 
-Only `log.message` is sent to OpenAI. `source` and `metadata` are not included in the prompt.
+### Reusing analyses
+
+Production logs repeat the same errors with different IDs and timestamps. Before calling the AI, the processor looks for an earlier analysis of the same error and copies it if one exists. That costs no AI call and takes well under a second.
+
+- **Fingerprint** ([logFingerprint.ts](../backend/src/utils/logFingerprint.ts)): normalise the message by replacing timestamps, UUIDs, emails, IPs, hex values, mixed letter/digit IDs (`usr_9f31c2`), numbers with units (`1842ms`) and other numbers with placeholders, collapse whitespace and lower-case it. Then take SHA-256 of `level | source | normalised message`.
+- **Match**: the most recent `LogAnalysis` whose log has the same fingerprint, belongs to the **same user**, and was updated within `AI_REUSE_WINDOW_HOURS` (default 168 = 7 days; `0` turns reuse off). Analyses are never shared between users, because an analysis can quote details of the log it was written for.
+- The copy records `reusedFromLogId`, which always points to the log the AI actually analysed. The dashboard shows a note on reused analyses.
+- **Re-analyze** always calls the AI (`force: true`), and replaces a reused analysis with a fresh one.
+
+### Info logs
+
+With `AI_SKIP_INFO_LOGS=true` (the default), `info` logs are stored with status `skipped` and no AI call. Users can analyse one on request with **Analyze** (`POST /logs/:id/reanalyze`). Warning and error logs are always analysed. Note that `level` defaults to `info` when a client doesn't send one.
 
 ### Queue settings ([logAnalysis.queue.ts](../backend/src/modules/queue/logAnalysis.queue.ts), [logAnalysis.worker.ts](../backend/src/modules/queue/logAnalysis.worker.ts))
 
@@ -329,9 +376,11 @@ Only `log.message` is sent to OpenAI. `source` and `metadata` are not included i
 |---------|-------|
 | Queue name / job name | `log-analysis` / `analyze-log` |
 | Attempts | 3, exponential backoff starting at 1s |
-| `removeOnComplete` / `removeOnFail` | `true` / `false` (failed jobs are kept for inspection) |
-| Worker concurrency | 1 |
-| `lockDuration` / `stalledInterval` / `maxStalledCount` | 30s / 60s / 1 |
+| Job data | `{ logId, force }` (`force` = skip reuse, set by re-analyse) |
+| `removeOnComplete` / `removeOnFail` | `true` / keep the latest 1,000 failed jobs for inspection |
+| Worker concurrency | `WORKER_CONCURRENCY` (default 5) |
+| Rate limiter | `AI_MAX_JOBS_PER_MINUTE` jobs per 60 s across the worker (default 60), to stay within OpenAI rate limits |
+| `lockDuration` / `stalledInterval` / `maxStalledCount` | 60s / 60s / 1 |
 
 If the worker sees Upstash's "max requests limit exceeded" error, it logs a hint to set `USE_QUEUE=false`.
 
@@ -384,9 +433,9 @@ Emails are trimmed and lower-cased. Passwords are hashed with bcrypt (cost 12).
 | GET | `/logs/:id` | JWT | — | `200 {data: log}` (with `analysis`) · 404 |
 | PATCH | `/logs/:id` | JWT | at least one of `{level, message, source, metadata}` | `200 {data: log}` |
 | DELETE | `/logs/:id` | JWT | — | `200 {message}` (its analysis is deleted too) |
-| POST | `/logs/:id/reanalyze` | JWT | — | `200 {message:"Log re-analysis queued"}` |
+| POST | `/logs/:id/reanalyze` | JWT | — | `200 {message:"Log re-analysis queued"}`. Always calls the AI (no reuse); also analyses a `skipped` info log |
 
-- `level`: `info` | `warning` | `error`
+- `level`: `info` | `warning` | `error` (default `info`; info logs are stored as `skipped` unless `AI_SKIP_INFO_LOGS=false`)
 - `search`: case-insensitive substring match on `message`
 - `severity`: `all` | `low` | `medium` | `high` — filters on the **AI** severity, so logs without an analysis are excluded
 - Results are sorted by `createdAt` descending and include `analysis`
@@ -398,6 +447,19 @@ Emails are trimmed and lower-cased. Passwords are hashed with bcrypt (cost 12).
 | Method | Path | Auth | Body | Response |
 |--------|------|------|------|----------|
 | POST | `/ingest/logs` | `X-API-Key: <project apiKey>` | same as `POST /logs` | `201 {data: log}` · 401 missing/invalid key · 403 if `projectId` ≠ the key's project |
+
+Send `"level": "error"` or `"warning"` for logs you want analysed automatically.
+
+### Live events
+
+| Method | Path | Auth | Response |
+|--------|------|------|----------|
+| GET | `/events` | JWT | `text/event-stream`. `event: ready` on connect, then `event: log` with `{logId, status, at}` for each change to your logs, and a `: ping` comment every 25 s · 401 without a valid token · 429 above 5 open streams per user |
+
+```text
+event: log
+data: {"logId":"9020f629-…","status":"completed","at":"2026-12-02T11:05:51.204Z"}
+```
 
 ---
 
@@ -422,9 +484,9 @@ Emails are trimmed and lower-cased. Passwords are hashed with bcrypt (cost 12).
 
 - Loads projects, selects the first one, then loads its logs (page size 5).
 - The search box is debounced (`useDebounce`). Changing search, severity or project resets to page 1.
-- **Polling**: while any visible log is `pending` or `processing`, it refreshes every **3 seconds**. After **Re-analyze**, it polls until that log is `completed`/`failed` or 20 attempts have passed.
-- `LogCreateForm` creates projects (a pop-up from the project dropdown) and submits logs.
-- `LogCard` shows the status badge, AI severity (or the level if there's no analysis yet), and the analysis details.
+- **Live updates** ([services/logEvents.ts](../frontend/src/services/logEvents.ts)): subscribes to `GET /events` once and refreshes the current page when the user's logs change. A **Live** / **Offline** badge next to the "Logs" heading shows the connection. Only while offline and with logs still in progress does it fall back to polling every **10 seconds**.
+- `LogCreateForm` creates projects (a pop-up from the project dropdown) and submits logs with a **Level** (Error, Warning, or Info, which isn't analysed automatically).
+- `LogCard` shows the status badge, AI severity (or the level if there's no analysis yet), and the analysis details. Reused analyses show a note. A `skipped` log offers **Analyze**, and an analysed one offers **Re-analyze**.
 
 The API base URL comes from `VITE_API_URL` at **build time** (default `http://localhost:5000`).
 
@@ -475,9 +537,13 @@ Inside the Compose network, services reach each other by name (`postgres:5432`, 
 | Queue + separate worker | OpenAI calls are slow and rate-limited. A queue keeps the API responsive, adds retries, and lets the worker scale on its own | More moving parts. Hence the `USE_QUEUE` switch and direct mode |
 | Structured JSON output + Zod | Predictable parsing, so bad AI output fails loudly instead of corrupting data | Each schema change has to be made in two places |
 | Upsert of `LogAnalysis` | Re-analysis is idempotent | History of earlier analyses is lost |
-| Polling instead of WebSockets | Simple, and works through any proxy | Extra requests while logs are pending |
+| Server-Sent Events, not WebSockets | One-way server → browser is all that's needed; plain HTTP, works through proxies, automatic reconnect logic is small | One long-lived HTTP connection per open dashboard |
+| SSE read with `fetch`, not `EventSource` | `EventSource` can't send headers, which would force the JWT into the URL (and into access logs) | A small custom stream parser and reconnect loop |
+| Redis pub/sub for events | Works across several API and worker instances | Fire-and-forget: events published while a client is disconnected are missed (the client re-fetches on reconnect) |
+| Reuse analyses by fingerprint, per user | Large AI cost and latency savings for repeated errors, without sharing data between tenants | Normalisation can occasionally merge two different errors that differ only in numbers. Re-analyze gives a fresh result |
+| Skip `info` logs by default | Most info logs don't need an AI opinion | A client that omits `level` gets `info` and no automatic analysis |
 | Versioned per-user cache keys | O(1) invalidation that only touches the affected user | Stale entries linger in Redis until their 60 s TTL ends |
-| Rate limit per user, not per IP | Polling can't lock a user out, and users behind one NAT don't share a bucket | A JWT is verified twice per request (rate limiter and auth middleware), a cheap HMAC check |
+| Rate limit per user, not per IP | Heavy users can't lock each other out, and users behind one NAT don't share a bucket | A JWT is verified twice per request (rate limiter and auth middleware), a cheap HMAC check |
 | Per-project API keys | Machine clients don't need user credentials | Keys are stored in plain text and can't be rotated yet |
 | JWT in `localStorage` | Simple SPA auth with no cookie/CSRF setup | Readable by injected scripts if an XSS bug ever exists |
 
@@ -488,20 +554,21 @@ Inside the Compose network, services reach each other by name (`postgres:5432`, 
 Found while reviewing the code. Not yet fixed.
 
 1. **Direct mode has no retries or durability.** With `USE_QUEUE` off, analysis runs in the API process without being awaited. If the API restarts mid-analysis, the log stays `pending` until someone re-analyses it.
-2. **Status flickers during queue retries.** On each failed attempt, the log is marked `failed`, then `processing` again on the retry.
-3. **API keys** are plain UUIDs stored unhashed, with no rotation or revoke endpoint.
-4. **No automated tests.** `npm test` is a placeholder; the `test-*.ts` files are manual smoke scripts.
-5. The health check doesn't report queue depth or whether the worker is alive.
+2. **API keys** are plain UUIDs stored unhashed, with no rotation or revoke endpoint.
+3. **No automated tests.** `npm test` is a placeholder; the `test-*.ts` files are manual smoke scripts.
+4. The health check doesn't report queue depth or whether the worker is alive.
+5. **Identical logs arriving at the same moment** can both miss the reuse check, because neither has an analysis yet, so both call the AI. Later repeats are reused.
+6. **Live events are not replayed.** Events published while a dashboard is disconnected are lost; the dashboard simply re-fetches when it reconnects.
+7. **Direct mode with several API instances and `DISABLE_REDIS=true`**: events only reach streams on the instance that did the analysis.
 
 ---
 
 ## 14. Roadmap ideas
 
-- Server-Sent Events or WebSockets instead of polling
 - Dead-letter queue and an admin view for failed jobs
 - API key rotation and hashing; per-project rate limits and usage metering
-- Include `source` and `metadata` in the AI prompt for richer context
-- Group similar logs (embeddings or fingerprints) to avoid analysing duplicates
+- Group repeated logs in the UI by fingerprint, with occurrence counts
+- Embedding-based similarity to reuse analyses for errors that are similar but not identical
 - Charts: error volume over time, severity distribution, top categories
 - Alert rules (email/Slack) for high-severity logs
 - Automated tests: Vitest/Jest unit tests for services, Supertest for routes, Playwright for the UI
