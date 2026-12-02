@@ -1,166 +1,254 @@
 # LogLens AI
 
-AI-powered log monitoring and analysis platform. Ingest application logs, process them asynchronously with BullMQ, analyze them with OpenAI, and explore insights in a React dashboard.
+**AI-powered log monitoring and analysis.** Send your application logs to LogLens and get, for every log, an AI-generated **severity**, **category**, **summary**, **likely root cause** and **suggested fix**. Then search, filter and re-analyse them in a clean React dashboard.
+
+![LogLens AI dashboard](docs/screenshots/dashboard.png)
+
+---
+
+## Table of contents
+
+- [Features](#features)
+- [Screenshots](#screenshots)
+- [How it works](#how-it-works)
+- [Tech stack](#tech-stack)
+- [Installation](#installation)
+  - [Prerequisites](#prerequisites)
+  - [Option A: Docker (recommended)](#option-a-docker-recommended)
+  - [Option B: Local development](#option-b-local-development)
+- [Using LogLens](#using-loglens)
+- [API overview](#api-overview)
+- [Project structure](#project-structure)
+- [Documentation](#documentation)
+- [License](#license)
+
+---
 
 ## Features
 
-- JWT authentication with protected APIs
-- Multi-tenant log access scoped to user projects
-- Log CRUD, search, severity filtering, and pagination
-- Redis caching for paginated log lists
-- BullMQ background worker for AI analysis
-- Structured OpenAI output (severity, summary, cause, fix)
-- Re-analysis queue flow with job status tracking
-- API-key log ingestion (`POST /ingest/logs`)
-- Docker Compose for local full-stack runs
+- **AI log analysis.** OpenAI (`gpt-4.1-mini`) returns structured JSON (severity `low`/`medium`/`high`, category, summary, possible cause, suggested fix and a confidence score), validated with Zod before it's saved.
+- **Background processing.** A BullMQ queue on Redis and a separate worker process keep the API fast. Jobs retry 3 times with exponential backoff, and a log moves through `pending` → `processing` → `completed` / `failed`.
+- **Dashboard.** Search, severity filter, pagination, live status updates and one-click re-analysis. It works on desktop and mobile.
+- **Projects and API keys.** Organise logs by project. Each project has an API key, so other services can send logs with `POST /ingest/logs` without signing in.
+- **Multi-tenant and secure.** JWT authentication, bcrypt password hashing, per-user data isolation, Zod validation, Helmet headers, CORS allow-list and rate limiting.
+- **Fast.** Redis-cached log lists with per-user cache invalidation, PostgreSQL indexes (including a trigram index for search), and slim multi-stage Docker images.
+- **One-command setup.** Docker Compose runs PostgreSQL, Redis, the API, the worker and the Nginx-served frontend.
 
-## Tech Stack
+---
 
-**Backend:** Node.js, Express, PostgreSQL, Prisma, Redis, BullMQ, OpenAI, Zod, JWT
+## Screenshots
 
-**Frontend:** React, TypeScript, Vite, React Router
+| Sign in | AI analysis of a log |
+|---------|----------------------|
+| ![Sign-in page](docs/screenshots/login.png) | ![Expanded AI analysis](docs/screenshots/log-analysis.png) |
 
-**DevOps:** Docker, Docker Compose, Nginx (frontend production image)
+| Mobile |
+|--------|
+| <img src="docs/screenshots/mobile.png" alt="Mobile dashboard" width="300"> |
 
-## Project Structure
+---
 
-```text
-loglens-ai/
-├── backend/          # Express API + Prisma + worker
-├── frontend/         # React dashboard
-├── docker-compose.yml
-└── docs/             # Architecture and resume notes
+## How it works
+
+```mermaid
+flowchart LR
+  UI[React dashboard] -->|JWT| API[Express API]
+  APP[Your services] -->|X-API-Key| API
+  API --> PG[(PostgreSQL)]
+  API -->|cache + enqueue| RD[(Redis)]
+  RD --> W[BullMQ worker]
+  W -->|structured JSON| OAI[OpenAI]
+  W --> PG
 ```
 
-## Quick Start (Local)
+1. A log arrives from the dashboard or from `POST /ingest/logs`, and is stored with status `pending`.
+2. The API adds an `analyze-log` job to the queue and responds straight away.
+3. The worker sends the log message to OpenAI with a strict JSON schema, validates the reply and saves the analysis.
+4. The dashboard refreshes while logs are pending, and shows the result as soon as it's `completed`.
 
-### 1. Environment
+---
+
+## Tech stack
+
+| Layer | Technologies |
+|-------|--------------|
+| Backend | Node.js 22, Express 5, TypeScript, Prisma 7, Zod, JWT, bcrypt |
+| AI | OpenAI Responses API (`gpt-4.1-mini`) with JSON-schema structured output |
+| Data | PostgreSQL 16, Redis 7 (ioredis) |
+| Jobs | BullMQ |
+| Frontend | React 19, TypeScript, Vite 8, React Router 7 |
+| DevOps | Docker, Docker Compose, Nginx |
+
+---
+
+## Installation
+
+### Prerequisites
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running)
+- An [OpenAI API key](https://platform.openai.com/api-keys)
+- [Node.js 22+](https://nodejs.org/) (only for Option B)
+
+> **Windows:** keep the project outside OneDrive-synced folders. Docker can't build from files that OneDrive manages.
+
+### Option A: Docker (recommended)
+
+**1. Clone the repository**
+
+```bash
+git clone <your-repo-url> loglens-ai
+cd loglens-ai
+```
+
+**2. Create the backend environment file**
 
 ```bash
 cp backend/.env.example backend/.env
-cp frontend/.env.example frontend/.env
 ```
 
-Set `DATABASE_URL`, `JWT_SECRET`, `OPENAI_API_KEY`, and Redis connection values in `backend/.env`.
+Then edit `backend/.env` and set at least:
 
-### 2. Database & services
+```dotenv
+JWT_SECRET=<a long random string>
+OPENAI_API_KEY=<your OpenAI key>
+```
 
-Start PostgreSQL and Redis, then:
+Leave the database and Redis settings as they are: Docker Compose supplies the right values for the containers.
+
+**3. Build and start everything**
 
 ```bash
+docker compose up --build -d
+```
+
+This starts PostgreSQL, Redis, the API, the worker and the frontend. Database migrations run automatically.
+
+**4. Check it's running**
+
+```bash
+curl http://localhost:5000/health
+# {"status":"ok", ... "checks":{"api":"ok","database":"ok","redis":"ok"}}
+```
+
+**5. Open the app** at **http://localhost:8080**, click **Create one** to register, and start submitting logs.
+
+| Service | URL / port |
+|---------|-----------|
+| Frontend | http://localhost:8080 |
+| API | http://localhost:5000 |
+| PostgreSQL | `localhost:5433` |
+| Redis | `localhost:6380` |
+
+PostgreSQL and Redis use non-default host ports so they don't clash with other installations.
+
+**Everyday commands**
+
+```bash
+docker compose up -d              # start
+docker compose up -d --build      # start after code changes
+docker compose logs -f backend worker
+docker compose down               # stop (data is kept)
+docker compose down -v            # stop and DELETE all data
+```
+
+### Option B: Local development
+
+Hot reload for the API, worker and frontend, with only the databases in Docker.
+
+```bash
+# 1. Databases
+docker compose up -d postgres redis
+
+# 2. Environment files
+cp backend/.env.example backend/.env      # set JWT_SECRET and OPENAI_API_KEY
+cp frontend/.env.example frontend/.env
+
+# 3. Backend
 cd backend
 npm install
 npx prisma migrate deploy
-npm run dev
-```
+npm run dev            # terminal 1: API on http://localhost:5000
 
-In a second terminal:
+# 4. Worker (from backend/)
+npm run worker         # terminal 2
 
-```bash
-cd backend
-npm run worker
-```
-
-### 3. Frontend
-
-```bash
-cd frontend
+# 5. Frontend
+cd ../frontend
 npm install
-npm run dev
+npm run dev            # terminal 3: http://localhost:5173
 ```
 
-Open `http://localhost:5173`, register, create a project, and submit logs.
+All environment variables are explained in [docs/SETUP.md](docs/SETUP.md#3-environment-variables).
 
-## Docker
+---
+
+## Using LogLens
+
+1. **Register** an account and sign in.
+2. Open the **Project** dropdown, choose **Create project** and give it a name.
+3. Paste a log into **Message** (optionally add a **Source**, like `order-service`) and click **Submit log**.
+4. Watch the status go from **pending** to **completed**, then expand the log to read the AI analysis.
+5. Use **search**, the **severity filter** and **Re-analyze** to explore.
+
+**Sending logs from your own services**
+
+Each project has an API key (returned by `GET /projects`):
 
 ```bash
-# From repo root — set OPENAI_API_KEY in shell or .env
-docker compose up --build
+curl -X POST http://localhost:5000/ingest/logs \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <project-api-key>" \
+  -d '{"projectId":"<project-id>","level":"error","source":"checkout","message":"TypeError: Cannot read properties of undefined (reading '\''price'\'')"}'
 ```
 
-| Service   | URL                    |
-|-----------|------------------------|
-| Frontend  | http://localhost:8080  |
-| Backend   | http://localhost:5000  |
-| Postgres  | localhost:5432         |
-| Redis     | localhost:6379         |
+---
 
-## API Reference
+## API overview
 
-### Auth
+| Method | Endpoint | Auth | Purpose |
+|--------|----------|------|---------|
+| GET | `/health` | none | API, database and Redis health |
+| POST | `/auth/register` · `/auth/login` | none | Create an account / sign in (returns a JWT) |
+| GET | `/auth/me` | JWT | Current user |
+| GET / POST | `/projects` | JWT | List / create projects |
+| GET | `/projects/:id` | JWT | Project details (including API key) |
+| GET / POST | `/logs` | JWT | List (`page`, `limit`, `search`, `severity`, `projectId`) / create logs |
+| GET / PATCH / DELETE | `/logs/:id` | JWT | Read / update / delete a log |
+| POST | `/logs/:id/reanalyze` | JWT | Run the AI analysis again |
+| POST | `/ingest/logs` | `X-API-Key` | Send a log from another service |
 
-| Method | Path             | Auth | Description        |
-|--------|------------------|------|--------------------|
-| POST   | `/auth/register` | No   | Register user      |
-| POST   | `/auth/login`    | No   | Login              |
-| GET    | `/auth/me`       | JWT  | Current user       |
+Full request and response details: [docs/TECHNICAL.md](docs/TECHNICAL.md#8-api-reference).
 
-### Projects
+---
 
-| Method | Path             | Auth | Description        |
-|--------|------------------|------|--------------------|
-| POST   | `/projects`      | JWT  | Create project     |
-| GET    | `/projects`      | JWT  | List user projects |
-| GET    | `/projects/:id`  | JWT  | Get project        |
-
-### Logs
-
-| Method | Path                    | Auth | Description              |
-|--------|-------------------------|------|--------------------------|
-| POST   | `/logs`                 | JWT  | Create log (queues AI)   |
-| GET    | `/logs`                 | JWT  | List logs (paginated)    |
-| GET    | `/logs/:id`             | JWT  | Get log + analysis       |
-| PATCH  | `/logs/:id`             | JWT  | Update log               |
-| DELETE | `/logs/:id`             | JWT  | Delete log               |
-| POST   | `/logs/:id/reanalyze`   | JWT  | Re-queue AI analysis     |
-
-**Query params for `GET /logs`:** `page`, `limit`, `search`, `severity`
-
-### Ingest (API key)
-
-| Method | Path            | Auth        | Description                    |
-|--------|-----------------|-------------|--------------------------------|
-| POST   | `/ingest/logs`  | `X-API-Key` | Ingest log for project API key |
-
-### Health
-
-| Method | Path      | Description                          |
-|--------|-----------|--------------------------------------|
-| GET    | `/health` | API + database + Redis health checks |
-
-## AI Processing Flow
+## Project structure
 
 ```text
-Client creates log → PostgreSQL (status: pending)
-                  → BullMQ job (log-analysis)
-                  → Worker: OpenAI structured analysis
-                  → LogAnalysis saved, status: completed
-                  → Frontend polls / refreshes list
+loglens-ai/
+├── backend/                 # Express API + BullMQ worker (TypeScript)
+│   ├── prisma/              # schema and migrations
+│   └── src/
+│       ├── modules/         # auth, projects, logs, ingest, ai, queue, health
+│       ├── middlewares/     # JWT auth, rate limiting, error handling
+│       ├── config/          # env validation, Prisma, Redis, OpenAI
+│       └── utils/
+├── frontend/                # React + Vite dashboard
+│   └── src/                 # pages, components, auth context, API client
+├── docs/                    # setup, technical and troubleshooting guides
+└── docker-compose.yml       # full stack: postgres, redis, backend, worker, frontend
 ```
 
-## Security
-
-- Password hashing with bcrypt
-- JWT on protected routes
-- Logs scoped to authenticated user's projects
-- Zod validation on auth, logs, and projects
-- Global and auth rate limiting
-- Helmet security headers
+---
 
 ## Documentation
 
-- [Architecture & system design](docs/ARCHITECTURE.md)
-- [Resume & interview notes](docs/RESUME.md)
+| Guide | Contents |
+|-------|----------|
+| [docs/SETUP.md](docs/SETUP.md) | Full installation guide, environment variables, scripts, deployment |
+| [docs/TECHNICAL.md](docs/TECHNICAL.md) | Architecture, data model, AI pipeline, caching, security, API reference, known limitations |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Fixes for common setup and runtime problems |
 
-## Scripts
-
-| Location  | Command           | Purpose              |
-|-----------|-------------------|----------------------|
-| backend   | `npm run dev`     | API dev server       |
-| backend   | `npm run worker`  | AI queue worker      |
-| backend   | `npm run build`   | Compile TypeScript   |
-| frontend  | `npm run dev`     | Vite dev server      |
-| frontend  | `npm run build`   | Production build     |
+---
 
 ## License
 
