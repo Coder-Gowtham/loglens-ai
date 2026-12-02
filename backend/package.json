@@ -4,15 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-   "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "echo \"Error: no test specified\" && exit 1",
     "postinstall": "prisma generate",
     "dev": "prisma generate && tsx watch src/server.ts",
     "build": "tsc",
-
     "start": "npx prisma migrate deploy && node dist/src/server.js",
-
     "worker": "tsx src/modules/queue/logAnalysis.worker.ts",
-
     "worker:prod": "npx prisma migrate deploy && node dist/src/modules/queue/logAnalysis.worker.js"
   },
   "keywords": [],
@@ -45,7 +42,10 @@
     "@types/morgan": "^1.9.10",
     "@types/node": "^25.6.0",
     "@types/pg": "^8.20.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.3"
+  },
+  "overrides": {
+    "effect": "3.22.6"
   }
 }
