@@ -2,7 +2,7 @@
 
 **AI-powered log monitoring and analysis.** Send your application logs to LogLens and get, for every log, an AI-generated **severity**, **category**, **summary**, **likely root cause** and **suggested fix**. Then search, filter and re-analyse them in a clean React dashboard.
 
-![LogLens AI dashboard](docs/screenshots/dashboard.png)
+![LogLens AI dashboard](docs/screenshots/dashboard-v2.png)
 
 ---
 
@@ -43,11 +43,11 @@
 
 | An expanded log: full message, likely cause and suggested fix |
 |----------------------|
-| ![Expanded AI analysis](docs/screenshots/log-analysis.png) |
+| ![Expanded AI analysis](docs/screenshots/log-analysis-v2.png) |
 
 | Sign in | Mobile |
 |---------|--------|
-| ![Sign-in page](docs/screenshots/login.png) | <img src="docs/screenshots/mobile.png" alt="Mobile dashboard" width="300"> |
+| ![Sign-in page](docs/screenshots/login-v2.png) | <img src="docs/screenshots/mobile-v2.png" alt="Mobile dashboard" width="300"> |
 
 
 ---
